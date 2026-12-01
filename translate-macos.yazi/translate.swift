@@ -28,6 +28,9 @@ let minCueSeconds = 5.0 / 6.0
 let readingSpeed = 17.0
 let cueGap = 2.0 / 24.0
 
+// Punctuation that ends a clause or sentence, where a subtitle is best cut.
+let clauseEnds: Set<Character> = [",", ";", ":", ".", "?", "!", "…", "、", "，", "。", "？", "！", "؟", "،", "।"]
+
 // Characters per line: 42 for text with spaces between words, 16 for scripts without.
 func lineLimit(_ text: String) -> Int { text.contains(" ") ? 42 : 16 }
 
@@ -40,16 +43,69 @@ let timelineSeconds = 10.0
 let minDetection = 0.25
 let sureDetection = 0.5
 
+// The main language is clear when it holds this share of the detector's weight.
+// Otherwise up to `maxCandidates` languages with at least `candidateShare` are each
+// tried on the `trialWindows` clearest windows.
+let clearShare = 0.7
+let candidateShare = 0.2
+let maxCandidates = 3
+let trialWindows = 3
+
 // Cues below `retryScore` are identified again after the main pass; below `dropScore`
 // they are noise unless they still read as their language.
 let retryScore = 0.5
 let dropScore = 0.35
 
+// Another language's model only takes over a passage when it is at least `switchScore`
+// sure, and `switchMargin` surer than the model that heard it first. The detector is
+// often sure of a wrong language over noise, music or mumbling, and a wrong model then
+// writes plausible nonsense: the German model spells out English, the Chinese one
+// guesses characters.
+let switchScore = 0.6
+let switchMargin = 0.15
+
+// The detector needs about this much audio to say anything useful.
+let minIdentifySeconds = 1.5
+
 let debugging = ProcessInfo.processInfo.environment["TRANSLATE_DEBUG"] != nil
 
 func debug(_ message: @autoclosure () -> String) {
-	if debugging { FileHandle.standardError.write(Data((message() + "\n").utf8)) }
+	if debugging { try? FileHandle.standardError.write(contentsOf: Data((message() + "\n").utf8)) }
 }
+
+// The subtitles this run has started but not finished. When the run is stopped from
+// outside, by a signal or because the plugin is gone (Yazi quit or crashed), they are
+// removed on the way out, as a failed run's are.
+final class Unfinished: @unchecked Sendable {
+	private let lock = NSLock()
+	private var url: URL?
+	private var sources: [DispatchSourceSignal] = []
+
+	func set(_ url: URL?) { lock.withLock { self.url = url } }
+
+	func watch(_ signals: [Int32]) {
+		signal(SIGPIPE, SIG_IGN)
+		sources = signals.map { number in
+			signal(number, SIG_IGN)
+			let source = DispatchSource.makeSignalSource(signal: number)
+			source.setEventHandler { self.abandon() }
+			source.resume()
+			return source
+		}
+	}
+
+	func abandon() -> Never {
+		lock.withLock {
+			if let url {
+				unlink(url.path)
+				unlink(url.appendingPathExtension("tmp").path)
+			}
+		}
+		exit(1)
+	}
+}
+
+let unfinished = Unfinished()
 
 struct Failure: Error, CustomStringConvertible {
 	let description: String
@@ -138,8 +194,10 @@ final class Reporter: @unchecked Sendable {
 	private var last = 0.0
 	private var lastTime = Date.distantPast
 
+	// The plugin reads every line, so one that can't be sent means it is gone.
 	func line(_ text: String) {
-		lock.withLock { FileHandle.standardOutput.write(Data((text + "\n").utf8)) }
+		let sent = lock.withLock { (try? FileHandle.standardOutput.write(contentsOf: Data((text + "\n").utf8))) != nil }
+		if !sent { unfinished.abandon() }
 	}
 
 	func stage(_ text: String) { line("stage " + text) }
@@ -595,9 +653,10 @@ final class Timeline {
 	// Seconds of the video the detector was sure held speech.
 	var speech: Double { spans.filter { $0.sure != nil }.reduce(0) { $0 + $1.window.duration } }
 
-	// The language heard most, weighed by the detector's confidence. Windows it was
-	// unsure of, such as music, only count when there is nothing else.
-	var main: Detection? {
+	// The languages heard, most first, weighed by the detector's confidence, each with
+	// its share of the weight. Windows it was unsure of, such as music, only count when
+	// there is nothing else.
+	var ranked: [(detection: Detection, share: Double)] {
 		let detections = spans.compactMap(\.detection)
 		let sure = detections.filter { $0.confidence >= sureDetection }
 		var languages: [String: (total: Double, top: Detection)] = [:]
@@ -608,7 +667,16 @@ final class Timeline {
 			if detection.confidence > language.top.confidence { language.top = detection }
 			languages[key] = language
 		}
-		return languages.values.max { $0.total < $1.total }.map(\.top)
+		let total = languages.values.reduce(0) { $0 + $1.total }
+		return languages.values.sorted { $0.total > $1.total }.map { ($0.top, $0.total / max(total, .ulpOfOne)) }
+	}
+
+	var main: Detection? { ranked.first?.detection }
+
+	// The windows the detector was surest held speech.
+	func clearest(_ count: Int) -> [Window] {
+		spans.filter { $0.detection != nil }.sorted { $0.detection!.confidence > $1.detection!.confidence }
+			.prefix(count).map(\.window)
 	}
 
 	// The language at the middle of a sentence, when the detector was sure of it.
@@ -810,7 +878,7 @@ func cut(_ words: [Word], into count: Int) -> [[Word]] {
 		// Distance from the ideal point, less a pull towards punctuation and pauses.
 		func cost(_ index: Int) -> Double {
 			let previous = words[index - 1]
-			let punctuated = previous.text.trimmingCharacters(in: .whitespaces).last.map { ",;:.?!、，。？！".contains($0) } ?? false
+			let punctuated = previous.text.trimmingCharacters(in: .whitespaces).last.map { clauseEnds.contains($0) } ?? false
 			return abs(words[index].start - ideal) - (punctuated ? 1 : 0) - min(words[index].start - previous.end, 1)
 		}
 		cuts.append((lower...upper).min { cost($0) < cost($1) }!)
@@ -819,16 +887,47 @@ func cut(_ words: [Word], into count: Int) -> [[Word]] {
 }
 
 // Shares text out in proportion to the weights, between words, or between characters
-// for scripts without spaces. Each word goes to the part its middle falls in.
+// for scripts without spaces. A boundary moves to punctuation within `shareReach` of a
+// part's length, so subtitles break between clauses rather than inside one. Each word
+// goes to the part its middle falls in.
+let shareReach = 0.4
+
+// Whether a text's script puts no spaces between words: Chinese, Japanese, Thai, Lao,
+// Khmer or Burmese. Other text without a space is a single word.
+func isUnspaced(_ text: String) -> Bool {
+	text.unicodeScalars.contains { scalar in
+		[0x0E00...0x0EFF, 0x1000...0x109F, 0x1780...0x17FF, 0x3040...0x30FF, 0x3400...0x4DBF, 0x4E00...0x9FFF]
+			.contains { $0.contains(Int(scalar.value)) }
+	}
+}
+
 func share(_ text: String, by weights: [Double]) -> [String] {
 	guard weights.count > 1 else { return [text] }
-	let spaced = text.contains(" ")
+	let spaced = !isUnspaced(text)
 	let tokens = spaced ? text.split(separator: " ").map(String.init) : text.map(String.init)
 	let total = max(weights.reduce(0, +), 1)
 	let length = Double(text.count)
 
+	// Where each token ending in punctuation ends.
+	var clauses: [Double] = []
+	var end = 0.0
+	for token in tokens {
+		end += Double(token.count)
+		if let last = token.last, clauseEnds.contains(last) { clauses.append(end) }
+		end += spaced ? 1 : 0
+	}
+
 	var parts = Array(repeating: [String](), count: weights.count)
 	var bounds = weights.reduce(into: [Double]()) { $0.append(($0.last ?? 0) + $1 / total * length) }
+	let reach = shareReach * length / Double(weights.count)
+	let fits = Double(maxLines * lineLimit(text))
+	for index in bounds.indices.dropLast() {
+		let floor = index > 0 ? bounds[index - 1] : 0
+		let ceiling = index + 2 < bounds.count ? bounds[index + 1] : length
+		let nearest = clauses.filter { $0 > floor && abs($0 - bounds[index]) <= reach && $0 - floor <= fits && ceiling - $0 <= fits }
+			.min { abs($0 - bounds[index]) < abs($1 - bounds[index]) }
+		if let nearest { bounds[index] = nearest }
+	}
 	bounds[bounds.count - 1] = .infinity
 	var position = 0.0
 	var part = 0
@@ -868,8 +967,23 @@ func paced(_ entry: Entry, before next: Entry?) -> Entry {
 
 // MARK: Output
 
+// The high-fidelity model translates whole sentences, slang and explicit language
+// faithfully. It is the default from macOS 26.4, but pinned in case the system ever
+// prefers the low-latency one.
+func availability() -> LanguageAvailability {
+	if #available(macOS 26.4, *) { return LanguageAvailability(preferredStrategy: .highFidelity) }
+	return LanguageAvailability()
+}
+
+func translationSession(from source: Locale.Language, to target: Locale.Language) -> TranslationSession {
+	if #available(macOS 26.4, *) {
+		return TranslationSession(installedSource: source, target: target, preferredStrategy: .highFidelity)
+	}
+	return TranslationSession(installedSource: source, target: target)
+}
+
 func checkTranslation(from source: Locale.Language, to target: Locale.Language) async throws {
-	switch await LanguageAvailability().status(from: source, to: target) {
+	switch await availability().status(from: source, to: target) {
 	case .installed:
 		return
 	case .supported:
@@ -881,15 +995,53 @@ func checkTranslation(from source: Locale.Language, to target: Locale.Language) 
 	}
 }
 
+// Texts that failed to translate in a row. One odd line keeps its own text rather than
+// ending the run; this many in a row means translation itself is broken.
+let maxMisses = 8
+
+final class Misses: @unchecked Sendable {
+	private let lock = NSLock()
+	private var count = 0
+
+	func hit() { lock.withLock { count = 0 } }
+	func miss(_ error: Error) throws {
+		let count = lock.withLock { () -> Int in
+			count += 1
+			return count
+		}
+		if count >= maxMisses { throw error }
+	}
+}
+
+let misses = Misses()
+
 // Translates several texts in one batch, which the Translation framework handles more
-// efficiently than one at a time.
+// efficiently than one at a time. When a batch fails, its texts are tried one by one.
 func translated(_ texts: [String], with session: TranslationSession?) async throws -> [String] {
 	guard let session, !texts.isEmpty else { return texts }
 	let requests = texts.indices.map { TranslationSession.Request(sourceText: texts[$0], clientIdentifier: String($0)) }
 	var results = texts
-	for response in try await session.translations(from: requests) {
-		guard let id = response.clientIdentifier, let index = Int(id) else { continue }
-		results[index] = response.targetText.trimmingCharacters(in: .whitespacesAndNewlines)
+	do {
+		for response in try await session.translations(from: requests) {
+			guard let id = response.clientIdentifier, let index = Int(id) else { continue }
+			results[index] = response.targetText.trimmingCharacters(in: .whitespacesAndNewlines)
+		}
+		misses.hit()
+		return results
+	} catch is CancellationError {
+		throw CancellationError()
+	} catch {
+		debug("batch failed, translating one by one: \(error)")
+	}
+
+	for index in texts.indices {
+		do {
+			results[index] = try await session.translate(texts[index]).targetText.trimmingCharacters(in: .whitespacesAndNewlines)
+			misses.hit()
+		} catch {
+			debug("untranslated: \(error) \(texts[index])")
+			try misses.miss(error)
+		}
 	}
 	return results
 }
@@ -920,6 +1072,7 @@ final class Output: @unchecked Sendable {
 				throw Failure("Can't write \(url.lastPathComponent)")
 			}
 			created = true
+			unfinished.set(url)
 			file = try FileHandle(forWritingTo: url)
 		}
 		written.append(entry)
@@ -952,6 +1105,7 @@ final class Output: @unchecked Sendable {
 			throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
 		}
 		created = true
+		unfinished.set(url)
 	}
 
 	private static func srt(_ number: Int, _ entry: Entry) -> String {
@@ -1053,6 +1207,19 @@ func writeSubtitles(
 
 // MARK: Recovery
 
+func overlaps(_ a: Sentence, _ b: Sentence) -> Bool { a.end > b.start && a.start < b.end }
+
+// Whether a sentence another language's model wrote replaces what the first model heard
+// at that time: it must be clearly surer, and read as its language. Short text says
+// little about its language, so it needs to be surer still.
+func outscores(_ found: Sentence, in language: Locale.Language, over first: [Sentence]) -> Bool {
+	let rival = Sentence(first.filter { overlaps($0, found) }.flatMap(\.words)).confidence
+	guard found.confidence >= max(switchScore, rival + switchMargin) else { return false }
+	let letters = found.text.filter(\.isLetter).count
+	if letters >= 8 { return likelihood(of: found.text, in: language) >= 0.5 }
+	return letters > 0 && found.confidence >= 0.8
+}
+
 // Whether an unsure sentence no other language explains is still worth keeping:
 // fairly confident, or plainly readable as its language (overlapping voices, say).
 func isKept(_ sentence: Sentence, in language: Locale.Language) -> Bool {
@@ -1085,14 +1252,13 @@ func transcribe(_ samples: Samples, in code: String) async throws -> [Sentence]?
 }
 
 // What the main pass held back. Regions the timeline puts in another language are
-// transcribed whole with that language's model and translated from it; the main
-// model's sentences there only stay when it was very sure and the region has nothing
-// at that time, as where the main language carries on into a window. The other unsure
-// sentences, from the main pass or a region, are usually noise or a passage in yet
-// another language, and are identified again one stretch at a time: a stretch in
-// another language than its model's is transcribed in its own, one in the same
-// language stays if still readable, and the rest is dropped as noise. Sentences in a
-// language that can't be translated keep their own text.
+// transcribed whole with that language's model, whose sentences replace the main
+// model's where they outscore them; elsewhere the main model's sentences stand, as the
+// detector is often wrong about noise or music. The unsure sentences left are usually
+// noise or a short passage in another language, and are identified again one stretch
+// at a time: another language's transcription replaces them where it outscores them,
+// what still reads as the main language stays, and the rest is dropped as noise.
+// Sentences in a language that can't be translated keep their own text.
 func recover(
 	_ held: [Sentence], in video: URL, locale: Locale, timeline: Timeline, target: Locale.Language,
 	main: TranslationSession?
@@ -1103,9 +1269,9 @@ func recover(
 		if let cached = sessions[languageKey(source)] { return cached }
 		var made: TranslationSession?
 		if languageKey(source) != languageKey(target),
-			await LanguageAvailability().status(from: source, to: target) == .installed
+			await availability().status(from: source, to: target) == .installed
 		{
-			made = TranslationSession(installedSource: source, target: target)
+			made = translationSession(from: source, to: target)
 		}
 		sessions[languageKey(source)] = made
 		return made
@@ -1128,58 +1294,80 @@ func recover(
 		reporter.progress(.recheck, checked / max(total, 1))
 	}
 
-	// Unsure sentences, with the language of the model that wrote them.
-	var unsure = held.map { (sentence: $0, code: locale.identifier) }
+	// Another language's sentences that outscore the main model's over `first`, which
+	// are then replaced. Returns the main model's sentences left standing.
+	func rival(_ found: [Sentence], in code: String, over first: [Sentence]) async throws -> [Sentence] {
+		let language = Locale(identifier: code).language
+		let wins = found.filter { outscores($0, in: language, over: first) }
+		found.filter { sentence in !wins.contains { overlaps($0, sentence) } }.forEach { debug($0.describe(" \(code) lost")) }
+		try await add(wins, in: code, note: " \(code)")
+		return first.filter { sentence in !wins.contains { overlaps($0, sentence) } }
+	}
 
+	var unsure = held
 	for region in regions {
 		let code = region.locale.identifier
 		let inside = held.filter { $0.end > region.window.start && $0.start < region.window.end }
-		unsure.removeAll { item in inside.contains { $0.start == item.sentence.start && $0.end == item.sentence.end } }
-		let found = (try await transcribe(Samples(video: video, window: region.window), in: code) ?? [])
-			.filter { $0.confidence >= dropScore }
-		try await add(found.filter { $0.confidence >= retryScore }, in: code, note: " \(code)")
-		unsure += found.filter { $0.confidence < retryScore }.map { ($0, code) }
-		let kept = inside.filter { sentence in
-			sentence.confidence >= 0.8 && !found.contains { $0.end > sentence.start && $0.start < sentence.end }
-		}
-		try await add(kept, in: locale.identifier, note: " kept")
+		unsure.removeAll { sentence in inside.contains { $0.start == sentence.start && $0.end == sentence.end } }
+		let found = try await transcribe(Samples(video: video, window: region.window), in: code) ?? []
+		let standing = try await rival(found, in: code, over: inside)
+		try await add(standing.filter { $0.confidence >= retryScore }, in: locale.identifier, note: " kept")
+		unsure += standing.filter { $0.confidence < retryScore }
 		step(region.window)
 	}
 
 	// Each remaining unsure sentence is its own stretch, since neighbours may be in
 	// different languages; only fragments too short to identify join the one before.
-	var stretches: [(sentences: [Sentence], code: String)] = []
-	for item in unsure.sorted(by: { $0.sentence.start < $1.sentence.start }) {
-		if let last = stretches.last, last.code == item.code, let previous = last.sentences.last,
-			item.sentence.start - previous.end < 0.5, item.sentence.end - item.sentence.start < 1.5
+	var stretches: [[Sentence]] = []
+	for sentence in unsure.sorted(by: { $0.start < $1.start }) {
+		if let previous = stretches.last?.last, sentence.start - previous.end < 0.5,
+			sentence.end - sentence.start < minIdentifySeconds
 		{
-			stretches[stretches.count - 1].sentences.append(item.sentence)
+			stretches[stretches.count - 1].append(sentence)
 		} else {
-			stretches.append(([item.sentence], item.code))
+			stretches.append([sentence])
 		}
 	}
 	let windows = stretches.map { stretch in
-		let start = max(0, stretch.sentences.first!.start - 0.25)
-		return Window(start: start, duration: stretch.sentences.last!.end + 0.25 - start)
+		let start = max(0, stretch.first!.start - 0.25)
+		return Window(start: start, duration: stretch.last!.end + 0.25 - start)
 	}
 	total += windows.reduce(0) { $0 + $1.duration }
 
+	let language = locale.language
 	for (stretch, window) in zip(stretches, windows) {
+		var standing = stretch
 		let samples = Samples(video: video, window: window)
-		if let heard = try await identify(samples), heard.confidence >= sureDetection,
-			languageKey(heard.locale) != languageKey(Locale(identifier: stretch.code)),
+		if window.duration >= minIdentifySeconds, let heard = try await identify(samples),
+			heard.confidence >= sureDetection, languageKey(heard.locale) != languageKey(locale),
 			let found = try await transcribe(samples, in: heard.locale.identifier)
 		{
-			let code = heard.locale.identifier
-			try await add(found.filter { $0.confidence >= dropScore }, in: code, note: " \(code)")
-		} else {
-			let language = Locale(identifier: stretch.code).language
-			stretch.sentences.filter { !isKept($0, in: language) }.forEach { debug($0.describe(" dropped")) }
-			try await add(stretch.sentences.filter { isKept($0, in: language) }, in: stretch.code)
+			standing = try await rival(found, in: heard.locale.identifier, over: stretch)
 		}
+		standing.filter { !isKept($0, in: language) }.forEach { debug($0.describe(" dropped")) }
+		try await add(standing.filter { isKept($0, in: language) }, in: locale.identifier)
 		step(window)
 	}
 	return entries
+}
+
+// When the detector is torn between languages, or unsure of all of them, the clearest
+// speech is transcribed in each, and the language whose model hears it best wins, with
+// that model's confidence: a model for the wrong language writes guesses it is unsure
+// of. Nil when no model hears it well.
+func settle(_ candidates: [Detection], in video: URL, timeline: Timeline) async throws -> Detection? {
+	let samples = timeline.clearest(trialWindows).map { Samples(video: video, window: $0) }
+	var best: Detection?
+	for candidate in candidates {
+		var words: [Word] = []
+		for sample in samples {
+			words += (try await transcribe(sample, in: candidate.locale.identifier) ?? []).flatMap(\.words)
+		}
+		let heard = Sentence(words).confidence
+		debug(String(format: "trial %@ %.2f, detector %.2f", candidate.locale.identifier, heard, candidate.confidence))
+		if heard > (best?.confidence ?? retryScore) { best = Detection(locale: candidate.locale, confidence: heard) }
+	}
+	return best
 }
 
 // MARK: Main
@@ -1187,7 +1375,7 @@ func recover(
 func run(video: URL, target: URL, source: String, targetLanguage: Locale.Language) async throws -> String {
 	let detected = source == "auto"
 	guard detectorAvailable || !detected else {
-		throw Failure("This macOS has no spoken-language detector; choose the language with `plugin translate-macos -- pick`")
+		throw Failure("This macOS has no spoken-language detector; give the language with `plugin translate-macos -- <code>`")
 	}
 	let length = await duration(of: video) ?? 0
 
@@ -1205,9 +1393,17 @@ func run(video: URL, target: URL, source: String, targetLanguage: Locale.Languag
 
 	var code = source
 	if detected {
-		guard let main = timeline.main else { throw Failure("No speech detected") }
+		let ranked = timeline.ranked
+		guard var main = ranked.first?.detection else { throw Failure("No speech detected") }
+		if ranked[0].share < clearShare || main.confidence < sureDetection {
+			let candidates = [main] + ranked.dropFirst().filter { $0.share >= candidateShare }.prefix(maxCandidates - 1).map(\.detection)
+			if candidates.count > 1 || main.confidence < minDetection {
+				reporter.stage("Checking the spoken language")
+				main = try await settle(candidates, in: video, timeline: timeline) ?? main
+			}
+		}
 		guard main.confidence >= minDetection else {
-			throw Failure("Couldn't tell the spoken language; choose it with `plugin translate-macos -- pick`")
+			throw Failure("Couldn't tell the spoken language; give it with `plugin translate-macos -- <code>`")
 		}
 		code = main.locale.identifier
 	}
@@ -1239,7 +1435,7 @@ func run(video: URL, target: URL, source: String, targetLanguage: Locale.Languag
 	try await prepared
 
 	reporter.stage(translates ? "Transcribing and translating" : "Transcribing")
-	let session = translates ? TranslationSession(installedSource: sourceLanguage, target: targetLanguage) : nil
+	let session = translates ? translationSession(from: sourceLanguage, to: targetLanguage) : nil
 	let output = Output(target)
 	let tracker = Tracker()
 	let writer = Task {
@@ -1311,6 +1507,7 @@ struct Translate {
 			exit(2)
 		}
 
+		unfinished.watch([SIGTERM, SIGINT, SIGHUP])
 		Task {
 			while true {
 				reporter.line("tick")
@@ -1320,10 +1517,12 @@ struct Translate {
 
 		let language = Locale.Language(identifier: args.count == 5 ? args[4] : "en")
 		do {
-			reporter.line("done " + (try await run(video: video, target: target, source: args[3], targetLanguage: language)))
+			let summary = try await run(video: video, target: target, source: args[3], targetLanguage: language)
+			unfinished.set(nil)
+			reporter.line("done " + summary)
 		} catch {
 			let message = (error as? Failure)?.description ?? error.localizedDescription
-			FileHandle.standardError.write(Data("\(message)\n".utf8))
+			try? FileHandle.standardError.write(contentsOf: Data("\(message)\n".utf8))
 			exit(1)
 		}
 	}

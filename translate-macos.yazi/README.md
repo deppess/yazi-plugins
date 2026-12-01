@@ -20,16 +20,11 @@ ya pkg add deppess/yazi-plugins:translate-macos
 on = ["n", "t"]
 run = "plugin translate-macos"
 desc = "Translate to English"
-
-[[mgr.prepend_keymap]]
-on = ["n", "T"]
-run = "plugin translate-macos -- pick"
-desc = "Translate to English from a chosen language"
 ```
 
-`plugin translate-macos` detects the spoken language. `-- pick` asks for it from the configured list instead, and a language code such as `-- ja` uses that language.
+The spoken language is detected. To skip detection, give a language code instead: `plugin translate-macos -- ja`.
 
-Each translation is a task in the task manager (`w`). Its bar shows the subtitles written so far, with the percentage on the right. The percentage covers detection, transcription and translation, and the recheck of unclear passages. Each stage gets a share sized by its expected running time, estimated from the video's length and how much of it is speech, so the percentage follows elapsed time. Building the helper on first use takes no share; the task's log says it is building. `x` there cancels it: the helper stops at once and the partly written subtitles are removed. When it finishes, the cursor moves to the new `.srt`.
+Each translation is a task in the task manager (`w`). Its bar shows the subtitles written so far, with the percentage on the right. The percentage covers detection, transcription and translation, and the recheck of unclear passages. Each stage gets a share sized by its expected running time, estimated from the video's length and how much of it is speech, so the percentage follows elapsed time. Building the helper on first use takes no share; the task's log says it is building. `x` there cancels it: the helper stops at once and the partly written subtitles are removed, as they are when Yazi quits mid-run. When it finishes, the cursor moves to the new `.srt`.
 
 To keep task progress out of the status bar and in the task manager only, add this to `init.lua`:
 
@@ -41,26 +36,28 @@ function Progress:redraw() return {} end
 
 The spoken language is identified by Speech's own language detector, the model macOS uses to recognise which language you are speaking. It is a SpeechAnalyzer module that the framework includes but leaves out of its public interface. It knows all 65 locales that Speech and Dictation can transcribe, needs no per-language downloads, and runs on the Neural Engine at well over 100 times real time.
 
-Before transcribing, the plugin maps the language through the whole video, ten seconds at a time. The language heard most becomes the main language, which a language given with `-- ja` or `-- pick` overrides. Windows the detector is unsure of, such as music or silence, only count when there is nothing else. On clear speech it is typically over 0.9 sure, even for a second of audio. If it can't tell the language at all, the plugin asks you to choose it with `-- pick`.
+Before transcribing, the plugin maps the language through the whole video, ten seconds at a time. The language heard most becomes the main language, which a language given with `-- ja` overrides. Windows the detector is unsure of, such as music or silence, only count when there is nothing else. On clear speech it is typically over 0.9 sure, even for a second of audio.
 
-Because the detector isn't public API, `build.sh` builds the helper against a copy of the SDK's Speech interface with the declarations in `speech-spi.swiftinterface` added, and weak-links Speech. On a macOS without the detector, auto-detection says so, and `-- pick` or a language code still work.
+When no language holds 70% of what the detector heard, or it was unsure throughout, the three clearest windows are transcribed in each likely language, and the language whose speech model hears them best becomes the main one: a model for the wrong language writes guesses it is unsure of. If no model hears them well either, the plugin says it can't tell the language, and a language code such as `-- ja` still works.
+
+Because the detector isn't public API, `build.sh` builds the helper against a copy of the SDK's Speech interface with the declarations in `speech-spi.swiftinterface` added, and weak-links Speech. On a macOS without the detector, auto-detection says so, and a language code still works.
 
 To see what the detector heard, run the helper directly: `TRANSLATE_DEBUG=1 ~/Library/Caches/translate-macos/translate <video> <output.srt> auto en`.
 
 ## Mixed languages and unclear passages
 
-A video can switch languages. Stretches the timeline puts in another language than the main one are transcribed with that language's model and translated from it. The main model's lines there are dropped, unless it was very sure and the stretch has nothing at that time.
+A video can switch languages. Stretches the timeline puts in another language than the main one are transcribed again with that language's model. The detector is often sure of a wrong language over noise, music or mumbling, and a wrong model writes plausible nonsense, so the other model's lines only replace the main model's where they win: the other model is at least 0.6 sure and 0.15 surer than the main model over the same time, and its text reads as its language. Everywhere else the main model's lines stand.
 
-Each subtitle also carries the speech model's confidence. Low-confidence lines are usually a short passage in another language or noise, and come out as phonetic nonsense. After the main pass, the detector identifies each one again. If it's another language, the line is transcribed and translated in that language. A line that still reads plainly in its language, such as overlapping voices, stays, and the rest is dropped as noise.
+Each subtitle also carries the speech model's confidence. Low-confidence lines are usually a short passage in another language or noise, and come out as phonetic nonsense. After the main pass, the detector identifies each one of at least 1.5 seconds again. If it's another language, the line is transcribed in that language, and that transcription replaces it by the same rule. A line that still reads plainly in its language, such as overlapping voices, stays, and the rest is dropped as noise.
 
 ## Subtitles
 
-Words are grouped into sentences with NaturalLanguage's tokenizer, which knows abbreviations and scripts without spaces. Each sentence is translated whole, and sentences that pile up while translation is busy are translated in batches of four, about 5% faster than one at a time.
+Words are grouped into sentences with NaturalLanguage's tokenizer, which knows abbreviations and scripts without spaces. Each sentence is translated whole by the Translation framework's high-fidelity model, which keeps slang, swearing and explicit language without softening it, and sentences that pile up while translation is busy are translated in batches of four, about 5% faster than one at a time. A line the translator fails on keeps its own text rather than ending the run; only several failures in a row stop it.
 
 The translation is then laid out after [Netflix's timed text guidelines](https://backlothelp.netflix.com/hc/en-us/articles/215758617):
 
 - Each subtitle has at most two balanced lines of 42 characters (16 for scripts without spaces) and lasts at most 7 seconds.
-- A longer sentence is split across subtitles, preferably after punctuation or at a pause, with the translation shared out in proportion.
+- A longer sentence is split across subtitles, preferably after punctuation or at a pause, with the translation shared out in proportion. Each break in the translation moves to nearby punctuation, so subtitles end between clauses rather than inside one.
 - A subtitle stays up at least five-sixths of a second, and long enough to read at 17 characters a second, running into the silence before the next one and leaving two frames between them.
 
 ## Configuration
@@ -68,12 +65,10 @@ The translation is then laid out after [Netflix's timed text guidelines](https:/
 ```lua
 -- init.lua
 require("translate-macos"):setup({
-	languages = { "ja", "ko", "zh", "es", "fr", "de", "it", "pt", "ru" },
 	target = "en",
 })
 ```
 
-- `languages`: the languages `-- pick` offers, as language codes (`de`) or locales (`de-CH`). A bare code uses its most common region. Detection isn't limited to these.
 - `target`: the subtitle language. When it matches the source, the speech is only transcribed.
 
 ## Languages

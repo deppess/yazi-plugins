@@ -12,9 +12,7 @@ local SOURCES = { "translate.swift", "speech-spi.swiftinterface", "build.sh" }
 local CACHE = HOME .. "/Library/Caches/translate-macos"
 local HELPER = CACHE .. "/translate"
 
-local DEFAULT_LANGUAGES = { "ja", "ko", "zh", "es", "fr", "de", "it", "pt", "ru" }
 local DEFAULT_TARGET = "en"
-local KEYS = "123456789abcdefghijklmnopqrstuvwxyz"
 
 -- The task's progress bar runs over this many units, all of them the helper's.
 -- Building the helper on first use takes no share; the task log says so.
@@ -221,7 +219,7 @@ local function show_percent()
 	end
 end
 
----@param opts? {languages?: string[], target?: string}
+---@param opts? {target?: string}
 function M:setup(opts)
 	show_percent()
 
@@ -229,35 +227,16 @@ function M:setup(opts)
 		return
 	end
 
-	local languages = (opts and opts.languages) or DEFAULT_LANGUAGES
 	local target = (opts and opts.target) or DEFAULT_TARGET
-	if type(languages) ~= "table" or #languages == 0 or #languages > #KEYS then
-		return
-	end
 	if type(target) ~= "string" or target == "" then
 		return
 	end
 
-	self.languages = languages
 	self.target = target
 end
 
--- Runs from the picker on: asks for the language if needed, then translates as a task
--- of its own in the task manager.
-local function start(path, source, languages, target)
-	if source == "pick" then
-		local cands = {}
-		for i, code in ipairs(languages) do
-			cands[i] = { on = KEYS:sub(i, i), desc = name(code) }
-		end
-
-		local choice = ya.which({ cands = cands })
-		if not choice then
-			return
-		end
-		source = languages[choice]
-	end
-
+-- Translates as a task of its own in the task manager.
+local function start(path, source, target)
 	-- No scope: a cancel then reaches `translate` through `acquire` instead of
 	-- dropping it, so it can stop the helper and clean up.
 	local filename, srt = paths(path)
@@ -314,15 +293,15 @@ function M:entry(job)
 		return
 	end
 
-	if not self.languages then
+	if not self.target then
 		self:setup()
 	end
 
-	-- The spoken language is detected unless one is given (`-- ja`), or asked for (`-- pick`).
+	-- The spoken language is detected unless one is given (`-- ja`).
 	local source = job.args[1] or "auto"
-	local languages, target = self.languages, self.target
+	local target = self.target
 	ya.async(function()
-		start(path, source, languages, target)
+		start(path, source, target)
 	end)
 end
 
