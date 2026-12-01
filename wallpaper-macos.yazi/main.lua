@@ -25,6 +25,17 @@ local function set_wallpaper(path)
 	return nil, nil, last_err
 end
 
+-- desktoppr prints its errors to stdout, so fall back to it and then to the exit code.
+local function failure_detail(output)
+	for _, text in ipairs({ output.stderr, output.stdout }) do
+		local trimmed = text and text:match("^%s*(.-)%s*$")
+		if trimmed and trimmed ~= "" then
+			return trimmed
+		end
+	end
+	return "exit code " .. tostring(output.status.code)
+end
+
 return {
 	entry = function()
 		if ya.target_os() ~= "macos" then
@@ -44,7 +55,7 @@ return {
 
 		local output, binary, err = set_wallpaper(path)
 		if not output or not output.status.success then
-			local detail = output and output.stderr
+			local detail = output and failure_detail(output)
 				or err
 				or "desktoppr was not found in PATH, /opt/homebrew/bin, or /usr/local/bin"
 			notify("desktoppr could not set the wallpaper: " .. tostring(detail), "error")
