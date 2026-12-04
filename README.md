@@ -27,6 +27,18 @@ Source: [Codeberg](https://codeberg.org/deppes/yazi-plugins) (primary) · [GitHu
 | [wallpaper-macos.yazi](wallpaper-macos.yazi) | macOS | Sets the hovered file through `desktoppr`. |
 | [zoom.yazi](zoom.yazi) | Linux, macOS | Enlarges or shrinks the hovered image preview. |
 
+## Verify
+
+Releases are signed git tags, checked against the project's SSH keys (the second signed tags before December 2026):
+
+```sh
+echo 'deppes.git@pm.me namespaces="git" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJX21Jb4b349/xfKlNPQAMQ/z+Dak4+17q0gDtOjjlmK' > allowed_signers
+echo 'deppes.git@pm.me namespaces="git" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGBmnkV3mJzMh3iEAOtorfKd7djleefAyyGk4BbanTIw' >> allowed_signers
+git -c gpg.ssh.allowedSignersFile=allowed_signers verify-tag v0.4.0
+```
+
+Codeberg and GitHub also show signed commits and tags as Verified.
+
 ## Build and test
 
 Requires [StyLua](https://github.com/JohnnyMorganz/StyLua).
