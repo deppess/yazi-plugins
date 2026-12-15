@@ -195,6 +195,39 @@ local function stop_backup()
 	ya.notify({ title = "Time Machine", content = "Stopping backup", timeout = 3 })
 end
 
+-- ── Reachability ──────────────────────────────────────────────────────────
+
+-- The backup disk lives on the NAS, so away from home nothing in here can
+-- work. Probing the share's SMB port first lets every entry point back out
+-- quietly instead of hanging in tmutil or failing half way.
+local function probe(host)
+	local ok = run("nc", { "-z", "-G", "2", host, "445" })
+	return ok ~= nil
+end
+
+local function reachable()
+	local info = run("tmutil", { "destinationinfo" })
+	if not info then
+		return false
+	end
+	local url = info:match("URL%s*:%s*(%S+)")
+	if not url then
+		-- A locally attached backup disk is available while it is mounted.
+		return info:match("Mount Point%s*:%s*/") ~= nil
+	end
+	local host = url:match("@([^/:]+)") or url:match("//([^/:@]+)")
+	return host ~= nil and probe(host)
+end
+
+local function unavailable()
+	ya.notify({
+		title = "Time Machine",
+		content = "Backup disk not reachable, not on the home network",
+		level = "info",
+		timeout = 2,
+	})
+end
+
 -- ── Snapshots ─────────────────────────────────────────────────────────────
 
 -- The APFS device holding the backups, while the backup disk is attached.
@@ -982,8 +1015,15 @@ end
 function M:entry(job)
 	local arg = tostring(job.args and job.args[1] or ""):gsub("[\"']", "")
 	if arg == "browse" then
-		browse()
+		if reachable() then
+			browse()
+		else
+			unavailable()
+		end
 	elseif arg == "backup" then
+		if not reachable() then
+			return unavailable()
+		end
 		start_backup()
 		watch_backup(true)
 	elseif arg == "stop" then
