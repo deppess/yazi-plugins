@@ -110,19 +110,12 @@ local set_status = ya.sync(function(st, status)
 	ui.render()
 end)
 
-local is_watching = ya.sync(function(st, set)
-	if set ~= nil then
-		st.watching = set
-	end
-	return st.watching
-end)
-
 -- ── Backup status ─────────────────────────────────────────────────────────
 
 -- Reads `tmutil status`, a plist-ish dump: flat key = value lines with the
 -- nested Progress block, so one pass over `key = value;` pairs is enough.
 local function read_status()
-	local out = run("tmutil", { "status" })
+	local out = run("perl", { "-e", "alarm shift; exec @ARGV", "5", "tmutil", "status" })
 	if not out then
 		return nil
 	end
@@ -154,30 +147,13 @@ local function read_status()
 	}
 end
 
--- Polls only while a backup runs, so no task is left behind when idle.
-local function watch_backup(grace)
-	if is_watching() then
-		return
-	end
-	is_watching(true)
-	local misses = 0
-	while true do
-		local s = read_status()
-		if s and s.running then
-			misses = 0
-			set_status(s)
-			ya.sleep(2)
-		else
-			misses = misses + 1
-			-- A just-started backup may not report as running right away.
-			if misses > (grace and 5 or 0) then
-				break
-			end
-			ya.sleep(1)
-		end
-	end
-	set_status(nil)
-	is_watching(false)
+-- One read of `tmutil status`, never a loop: a polling loop is a Yazi task, and
+-- a task that lasts as long as a backup makes quitting prompt about it and
+-- keeps redrawing the screen. The status bar item refreshes on navigation
+-- instead (see setup).
+local function watch_backup()
+	local s = read_status()
+	set_status(s and s.running and s or nil)
 end
 
 local function start_backup()
@@ -206,7 +182,7 @@ local function probe(host)
 end
 
 local function reachable()
-	local info = run("tmutil", { "destinationinfo" })
+	local info = run("perl", { "-e", "alarm shift; exec @ARGV", "5", "tmutil", "destinationinfo" })
 	if not info then
 		return false
 	end
@@ -741,12 +717,19 @@ function M:setup(opts)
 	end, opts.order or 2500, align)
 
 	-- Check for a running backup (auto backups included) on navigation.
-	local function check()
+	local last = 0
+	local function check(force)
+		local now = ya.time()
+		if force ~= true and now - last < 3 then
+			return
+		end
+		last = now
 		ya.emit("plugin", { st._id, "watch" })
 	end
 	ps.sub("cd", check)
 	ps.sub("tab", check)
-	check()
+	ps.sub("hover", check)
+	check(true)
 end
 
 -- ── Browse ────────────────────────────────────────────────────────────────
@@ -1016,7 +999,13 @@ function M:entry(job)
 	local arg = tostring(job.args and job.args[1] or ""):gsub("[\"']", "")
 	if arg == "browse" then
 		if reachable() then
-			browse()
+			-- Whatever goes wrong, never leave the overlay or mounts behind.
+			local ok, err = pcall(browse)
+			if not ok then
+				overlay_close()
+				unmount_all()
+				ya.notify({ title = "Time Machine", content = tostring(err), level = "error", timeout = 8 })
+			end
 		else
 			unavailable()
 		end
@@ -1025,7 +1014,6 @@ function M:entry(job)
 			return unavailable()
 		end
 		start_backup()
-		watch_backup(true)
 	elseif arg == "stop" then
 		stop_backup()
 	elseif arg == "watch" then
