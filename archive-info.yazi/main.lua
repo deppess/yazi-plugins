@@ -1,16 +1,21 @@
 --- @since 26.9.1
 -- Archive info: previews an archive's stats and tests its integrity with
--- 7-Zip, in the same layout as mediainfo.yazi. A multi-volume set is opened
--- from its first volume and every volume is checked for gaps and size
--- mismatches, so a broken set names the bad part.
+-- 7-Zip, in the same layout as mediainfo.yazi, and extracts archives with
+-- unar. A multi-volume set is opened from its first volume and every volume
+-- is checked for gaps and size mismatches, so a broken set names the bad part.
 
 local M = {}
 
 local BINS = { "7zz", "7z" }
 local POLL_MS = 250
 local MAX_ITEMS = 2000
+local MAX_WHERE = 20000
 local MAX_ERR = 200
+local MAX_LINE = 300
 local MAX_SHOWN = 10
+local MAX_TRIES = 3
+local DEBOUNCE = 0.12
+local DEFAULT_MAX_TEST = 4 * 1024 * 1024 * 1024
 
 -- Single-stream compressors whose one member may be a tar worth listing.
 local STREAM = {
@@ -45,8 +50,52 @@ local save = ya.sync(function(st, key, value)
 	end
 end)
 
+local get_max_test = ya.sync(function(st)
+	return st.max_test_size
+end)
+
+local set_max_test = ya.sync(function(st, value)
+	st.max_test_size = value
+end)
+
+local claim = ya.sync(function(st)
+	if st.busy then
+		return false
+	end
+	st.busy = true
+	return true
+end)
+
+local release = ya.sync(function(st)
+	st.busy = nil
+end)
+
+-- The selected files, or the hovered one when nothing is selected.
+local targets = ya.sync(function()
+	local list = {}
+	for _, url in pairs(cx.active.selected) do
+		list[#list + 1] = tostring(url)
+	end
+	local h = cx.active.current.hovered
+	if #list == 0 and h then
+		list[1] = tostring(h.url)
+	end
+	table.sort(list)
+	return list
+end)
+
 local function has(s, sub)
 	return s:find(sub, 1, true) ~= nil
+end
+
+-- Archive names and 7-Zip messages are untrusted: drop control characters and
+-- the bidirectional overrides that make a name read differently than it is.
+local function clean(s)
+	s = tostring(s):gsub("[%z\1-\31\127]", "?")
+	s = s:gsub("\xC2[\x80-\x9F]", "?")
+	s = s:gsub("\xE2\x80[\x8E\x8F\xAA-\xAE]", "?")
+	s = s:gsub("\xE2\x81[\xA6-\xA9]", "?")
+	return s
 end
 
 local function human(n)
@@ -62,6 +111,34 @@ end
 
 local function bytes(n)
 	return n and n >= 1024 and string.format("%s (%d bytes)", human(n), n) or human(n)
+end
+
+-- Plain wording for what 7-Zip says. Anything not listed is shown as it came.
+local FRIENDLY = {
+	{ "unexpected end of archive", "The archive ends early: it is truncated or incomplete" },
+	{ "unexpected end of data", "Data ends early" },
+	{ "data after the end", "Extra data after the end of the archive" },
+	{ "headers error", "The archive's headers are damaged" },
+	{ "crc failed", "Checksum mismatch" },
+	{ "data error", "Damaged data" },
+	{ "unsupported method", "Unsupported compression method" },
+	{ "cannot open the file as", "Not a recognised archive" },
+	{ "is not archive", "Not a recognised archive" },
+}
+
+local function friendly(msg)
+	local low = msg:lower()
+	for _, f in ipairs(FRIENDLY) do
+		if has(low, f[1]) then
+			return f[2]
+		end
+	end
+	return msg
+end
+
+local function is_locked_msg(msg)
+	local low = msg:lower()
+	return has(low, "wrong password") or has(low, "encrypted archive")
 end
 
 -- Volume sets -----------------------------------------------------------------
@@ -162,19 +239,29 @@ local function spawn(args, stdin, bin)
 end
 
 -- Streams a child's stdout to `feed` until it exits. Returns nil, after
--- stopping the child and `upstream`, if the hover moves away first.
+-- stopping the child and `upstream`, if the hover moves away first. The hover
+-- is checked whenever the child goes quiet and every 512 lines, so a listing
+-- that never pauses can still be cancelled.
 local function collect(child, url, feed, upstream)
-	local err = {}
+	local err, n = {}, 0
 	while true do
 		local line, ev = child:read_line_with({ timeout = POLL_MS })
 		line = line and line:gsub("\r?\n$", "")
+		local away = false
 		if ev == 0 then
 			feed(line)
+			n = n + 1
+			away = n % 512 == 0 and hovered() ~= url
 		elseif ev == 1 then
-			err[#err + 1] = #err < MAX_ERR and line or nil
+			if line and #err < MAX_ERR then
+				err[#err + 1] = line:sub(1, MAX_LINE)
+			end
 		elseif ev ~= 3 then
 			break
-		elseif hovered() ~= url then
+		else
+			away = hovered() ~= url
+		end
+		if away then
 			child:start_kill()
 			if upstream then
 				upstream:start_kill()
@@ -195,9 +282,28 @@ local function parser(fallback)
 		items = {},
 		where = {},
 		methods = {},
+		ciphers = {},
 		s = { total = 0, files = 0, dirs = 0, size = 0, enc_files = 0 },
 	}
 	local layer, block, item, in_items
+	local nwhere = 0
+
+	-- Splits an item's Method into the ciphers and the compression methods.
+	local function note_method(m)
+		if has(m, "ZipCrypto") then
+			p.ciphers.ZipCrypto = true
+		end
+		if has(m, "7zAES") then
+			p.ciphers["AES-256"] = true
+		elseif m:find("AES") then
+			p.ciphers[m:match("AES%-?(%d+)") and "AES-" .. m:match("AES%-?(%d+)") or "AES"] = true
+		end
+		for tok in m:gmatch("%S+") do
+			if not (tok:find("AES", 1, true) or tok:find("ZipCrypto", 1, true)) then
+				p.methods[tok] = true
+			end
+		end
+	end
 
 	function p.finish()
 		local it, s = item, p.s
@@ -219,14 +325,15 @@ local function parser(fallback)
 			end
 		end
 		if it.Method and it.Method ~= "" then
-			p.methods[it.Method] = true
+			note_method(it.Method)
 		end
 		local mtime = (it.Modified or ""):sub(1, 16)
 		if mtime ~= "" then
 			s.oldest = (not s.oldest or mtime < s.oldest) and mtime or s.oldest
 			s.newest = (not s.newest or mtime > s.newest) and mtime or s.newest
 		end
-		if (it["Volume Index"] or "") ~= "" then
+		if (it["Volume Index"] or "") ~= "" and nwhere < MAX_WHERE then
+			nwhere = nwhere + 1
 			p.where[it.Path] =
 				{ vol = tonumber(it["Volume Index"]), off = tonumber(it.Offset), len = tonumber(it["Packed Size"]) }
 		end
@@ -305,7 +412,7 @@ end
 
 -- Adds a problem once; 7-Zip repeats some messages across its outputs.
 local function problem(r, level, text)
-	text = text:gsub(" : ", ": ")
+	text = friendly((text:gsub(" : ", ": ")))
 	for _, pr in ipairs(r.problems) do
 		if pr[2] == text then
 			return
@@ -375,19 +482,27 @@ local function locate(r, w)
 	return a and (a == b and "data in " .. a.name or string.format("data in %s to %s", a.name, b.name))
 end
 
-local function encryption(p, header)
+-- Describes the password protection: the cipher, whether file names are
+-- hidden, and how many files are locked.
+local function protection(p, header, format)
 	if header then
-		return "contents and file names"
+		return { names_hidden = true, all = true, cipher = format == "7z" and "AES-256" or nil }
 	elseif p.s.enc_files == 0 then
-		return "none"
+		return { none = true }
 	end
-	local zc, aes = false, false
-	for m in pairs(p.methods) do
-		zc, aes = zc or has(m, "ZipCrypto"), aes or (has(m, "AES") and not has(m, "ZipCrypto"))
+	local names = {}
+	for c in pairs(p.ciphers) do
+		names[#names + 1] = c
 	end
-	local kinds = (aes and ", AES" or "") .. (zc and ", ZipCrypto (weak)" or "")
-	local s = p.s
-	return (s.enc_files == s.files and "all files" or string.format("%d of %d files", s.enc_files, s.files)) .. kinds
+	table.sort(names)
+	local weak = p.ciphers.ZipCrypto
+	return {
+		cipher = #names > 0 and table.concat(names, " + ") or nil,
+		weak = weak,
+		all = p.s.enc_files == p.s.files,
+		locked = p.s.enc_files,
+		files = p.s.files,
+	}
 end
 
 -- Takes over a parser's results: stats, layers and messages.
@@ -409,8 +524,9 @@ end
 -- 7-Zip reports "Headers Error" for the extended-attribute records macOS tar
 -- writes. When bsdtar reads every header cleanly, that is only a note.
 local function cross_check_tar(r, path)
+	local headers = friendly("Headers Error")
 	for i, pr in ipairs(r.problems) do
-		if pr[2] == "Headers Error" and pr[1] == "warn" and has(r.format, "tar") then
+		if pr[2] == headers and pr[1] == "warn" and has(r.format, "tar") then
 			local status = Command("bsdtar"):arg({ "-tf", path }):status()
 			if status and status.success then
 				r.problems[i] =
@@ -421,14 +537,15 @@ local function cross_check_tar(r, path)
 	end
 end
 
--- Returns the status label, its level and a one-line summary.
+-- Returns the status label, its level and a one-line summary. Locked is a
+-- state, not a fault, so it is never shown as an error.
 local function judge(r)
 	local hard, warn, locked, failed = 0, 0, 0, 0
 	for _, pr in ipairs(r.problems) do
 		hard, warn = hard + (pr[1] == "error" and 1 or 0), warn + (pr[1] == "warn" and 1 or 0)
 	end
 	for _, e in ipairs(r.failures or {}) do
-		if has(e.msg, "Wrong password") then
+		if is_locked_msg(e.msg) then
 			locked = locked + 1
 		else
 			failed = failed + 1
@@ -438,31 +555,35 @@ local function judge(r)
 
 	if not r.opened then
 		if r.header_encrypted then
-			return "LOCKED", "warn", "File names are encrypted: nothing can be checked without the password"
+			return "Locked", "info", "File names are hidden. A password is needed to look inside."
+		elseif r.not_archive then
+			return "Not an archive", "error", "7-Zip doesn't recognise this file as an archive."
 		end
-		return r.vol_errors > 0 and "INCOMPLETE" or "BROKEN", "error", first or "7-Zip can't open it"
+		return r.vol_errors > 0 and "Incomplete" or "Damaged", "error", first or "7-Zip can't open it."
 	elseif r.vol_errors > 0 then
-		return "INCOMPLETE",
+		return "Incomplete",
 			"error",
-			first .. (r.vol_errors > 1 and string.format(" (+%d more)", r.vol_errors - 1) or "")
+			first .. (r.vol_errors > 1 and string.format(" (and %d more)", r.vol_errors - 1) or "")
 	elseif r.stream_error then
-		return "BROKEN", "error", "The compressed stream is damaged"
+		return "Damaged", "error", "The compressed stream is cut short or damaged."
 	elseif failed > 0 then
-		return "BROKEN", "error", string.format("%d of %d files failed the test", failed, files)
+		return "Damaged", "error", string.format("%d of %d files are damaged.", failed, files)
 	elseif hard > 0 then
-		return "BROKEN", "error", first
+		return "Damaged", "error", first
 	elseif locked >= files and locked > 0 then
-		return "ENCRYPTED", "warn", "Structure OK; contents can't be verified without the password"
+		return "Locked", "info", "Structure is fine. The contents need the password to be checked."
 	elseif locked > 0 then
-		return "PARTLY OK",
-			"warn",
-			string.format("%d files OK; %d encrypted files not verified", files - locked, locked)
+		return "Partly locked",
+			"info",
+			string.format("%d files passed. %d are locked and weren't checked.", files - locked, locked)
+	elseif r.skipped then
+		return "Unchecked", "info", r.skipped
 	elseif r.no_checksum then
-		return "NO CHECKSUM", "warn", r.no_checksum
+		return "Unchecked", "info", r.no_checksum
 	elseif warn > 0 then
-		return "OK", "warn", "Test passed with warnings"
+		return "Good", "warn", "Passed, with warnings."
 	end
-	return "OK", "ok", r.ok_text or string.format("All %d files passed the test", files)
+	return "Good", "ok", r.ok_text or string.format("All %d files passed the test.", files)
 end
 
 -- Rendering -------------------------------------------------------------------
@@ -477,27 +598,35 @@ local function prop_value(k, v)
 	return has(k, "Size") and v:match("^%d+$") and bytes(tonumber(v)) or v
 end
 
+-- The layer properties worth showing; the rest is 7-Zip bookkeeping.
+local LAYER_KEYS = { "Solid", "Blocks", "Comment" }
+
 -- Turns a result into plain rows: { l = label?, v = value, s = style? }.
 -- Rows are what gets cached, so scrolling only restyles them.
 local function rows_of(r)
 	local rows = {}
 	local function line(l, v, s, bold)
-		rows[#rows + 1] = { l = l, v = tostring(v), s = s, b = bold }
+		rows[#rows + 1] = { l = l and clean(l), v = clean(v), s = s, b = bold }
 	end
 	local function title(t)
 		rows[#rows + 1] = { v = "" }
-		rows[#rows + 1] = { v = t, s = "title" }
+		rows[#rows + 1] = { v = clean(t), s = "title" }
 	end
 
-	local label, level, summary = "TESTING", "info", "Testing integrity…"
+	local label, level = "Testing", "info"
 	if r.done then
-		label, level, summary = judge(r)
+		label, level = judge(r)
 	end
 	local s = r.opened and r.s
+	local pr = r.protect
 	line("Status", label, level, true)
-	line("Summary", summary, level)
+	if r.done and r.opened and (r.skipped or r.no_checksum) then
+		line("Note", r.skipped or r.no_checksum, "info")
+	end
+
+	title("Archive")
 	line("Format", r.format)
-	line(r.vols and "Total size" or "File size", bytes(r.disk))
+	line(r.vols and "Total size" or "Size on disk", bytes(r.disk))
 	if s then
 		line("Unpacked size", bytes(s.size))
 		if s.size > 0 then
@@ -508,19 +637,40 @@ local function rows_of(r)
 		if r.methods ~= "" then
 			line("Methods", r.methods)
 		end
+		for _, key in ipairs(LAYER_KEYS) do
+			for _, layer in ipairs(r.layers) do
+				local v = prop(layer, key)
+				if v and v ~= "" then
+					line(key, prop_value(key, v):sub(1, 200))
+					break
+				end
+			end
+		end
+		if s.largest_path then
+			line("Largest file", string.format("%s (%s)", s.largest_path, human(s.largest)))
+		end
+		if s.oldest then
+			line("Modified", s.oldest == s.newest and s.oldest or s.oldest .. " to " .. s.newest)
+		end
 	end
-	line("Encryption", r.encryption, r.encryption ~= "none" and r.encryption ~= "?" and "warn" or nil)
-	if s and s.largest_path then
-		line("Largest file", string.format("%s (%s)", s.largest_path, human(s.largest)))
-	end
-	if s and s.oldest then
-		line("Modified", s.oldest == s.newest and s.oldest or s.oldest .. " to " .. s.newest)
+	if not pr then
+		line("Protection", "Unknown")
+	elseif pr.none then
+		line("Protection", "None")
+	else
+		title("Protection")
+		line("Password", "Required")
+		if pr.cipher then
+			line("Cipher", pr.cipher .. (pr.weak and " (weak, easy to crack)" or ""))
+		end
+		line("File names", pr.names_hidden and "Hidden" or "Visible")
+		line("Locked files", pr.all and "All" or string.format("%d of %d", pr.locked, pr.files))
 	end
 
 	if #r.problems > 0 then
 		title("Problems")
-		for _, pr in ipairs(r.problems) do
-			line(LEVEL_LABEL[pr[1]], pr[2], pr[1])
+		for _, p in ipairs(r.problems) do
+			line(LEVEL_LABEL[p[1]], p[2], p[1])
 		end
 	end
 
@@ -537,20 +687,11 @@ local function rows_of(r)
 		end
 	end
 
-	for _, layer in ipairs(r.layers) do
-		title(prop(layer, "Type") or "Archive")
-		for _, kv in ipairs(layer) do
-			if kv[1] ~= "Type" and kv[1] ~= "Path" and kv[2] ~= "" then
-				line(kv[1], prop_value(kv[1], kv[2]))
-			end
-		end
-	end
-
 	if s and #r.items > 0 then
 		title(string.format("Contents (%d)", s.total))
 		local failed = {}
 		for _, e in ipairs(r.failures or {}) do
-			failed[e.file] = not has(e.msg, "Wrong password") and e.msg or nil
+			failed[e.file] = not is_locked_msg(e.msg) and friendly(e.msg) or nil
 		end
 		for _, it in ipairs(r.items) do
 			if failed[it.path] then
@@ -558,7 +699,7 @@ local function rows_of(r)
 			elseif it.dir then
 				line(it.path .. "/", "folder")
 			else
-				line(it.path, human(it.size) .. (it.enc and ", encrypted" or ""), it.enc and "warn" or nil)
+				line(it.path, human(it.size) .. (it.enc and ", locked" or ""), it.enc and "info" or nil)
 			end
 		end
 		if s.total > #r.items then
@@ -636,15 +777,15 @@ local function test_tar(r, url, path, kind, bin)
 	messages(up_err, path, stream)
 	if stream[1] then
 		r.stream_error = true
-		problem(r, "error", stream[1].msg .. " in the " .. kind .. " stream: it is truncated or damaged")
+		problem(r, "error", friendly(stream[1].msg) .. " in the " .. kind .. " stream")
 	else
 		for _, m in ipairs(messages(inner.err, "-", r.failures)) do
 			problem(r, "error", m)
 		end
 	end
 	absorb(r, q)
-	r.format, r.encryption = r.format .. " > tar", encryption(q)
-	r.ok_text = string.format("Stream checksum OK, %d tar entries read", q.s.total)
+	r.format, r.protect = r.format .. " > tar", protection(q)
+	r.ok_text = string.format("Stream checksum OK, %d tar entries read.", q.s.total)
 	return true
 end
 
@@ -652,7 +793,7 @@ end
 local function test(r, url, path, kind, bin)
 	if kind == "tar" then
 		-- The listing already read every header, and tar has nothing else to test.
-		r.ok_text = "Tar headers OK (tar stores no data checksums)"
+		r.ok_text = "Tar headers OK. Tar stores no data checksums."
 		return true
 	end
 	local t = spawn({ "t", "-bd", "-bso0", "-bsp0", "-sccUTF-8", "-p", "--", path }, nil, bin)
@@ -668,9 +809,9 @@ local function test(r, url, path, kind, bin)
 		problem(r, "error", "7-Zip's test exited with code " .. tostring(res.code))
 	end
 	if kind == "Split" then
-		r.no_checksum = "Volumes are complete, but split data carries no checksum"
+		r.no_checksum = "Volumes are complete, but split data carries no checksum."
 	elseif STREAM[kind] then
-		r.ok_text = "Stream checksum OK"
+		r.ok_text = "Stream checksum OK."
 	end
 	return true
 end
@@ -679,12 +820,12 @@ end
 local function report_failures(r, where)
 	local shown, placed = 0, false
 	for _, e in ipairs(r.failures) do
-		if not has(e.msg, "Wrong password") then
+		if not is_locked_msg(e.msg) then
 			local at = locate(r, where[e.file])
 			placed, shown = placed or at ~= nil, shown + 1
 			-- With a volume missing, every unreadable file is the same problem.
 			if r.vol_errors == 0 and shown <= MAX_SHOWN then
-				problem(r, "error", string.format("%s: %s%s", e.msg, e.file, at and "  (" .. at .. ")" or ""))
+				problem(r, "error", string.format("%s: %s%s", e.file, friendly(e.msg), at and "  (" .. at .. ")" or ""))
 			end
 		end
 	end
@@ -702,7 +843,7 @@ end
 local function check(job, url, set, target)
 	local file, path = job.file, tostring(target.path)
 	local r = { problems = {}, layers = {}, failures = {}, vol_errors = 0, disk = file.cha.len, done = true }
-	r.format, r.encryption = "?", "?"
+	r.format = "?"
 	if set then
 		check_volumes(r, set)
 		if not set.target then
@@ -725,22 +866,30 @@ local function check(job, url, set, target)
 	-- 7-Zip found volumes the quick check in scan() skipped, like a set whose
 	-- .z01 is missing.
 	local last = p.layers[#p.layers]
-	if not set and (prop(last, "Multivolume") == "+" or tonumber(prop(last, "Volumes") or 1) > 1) then
+	if not set and (prop(last, "Multivolume") == "+" or (tonumber(prop(last, "Volumes")) or 1) > 1) then
 		set = scan(file, true)
 		if set then
 			check_volumes(r, set)
 		end
 	end
 
-	local open = messages(res.err, path)
-	for _, m in ipairs(open) do
-		r.header_encrypted = r.header_encrypted or has(m, "Wrong password")
-		problem(r, r.header_encrypted and "warn" or "error", m)
+	-- A locked archive isn't a problem to list: the status says it.
+	for _, m in ipairs(messages(res.err, path)) do
+		if is_locked_msg(m) then
+			r.header_encrypted = true
+		else
+			r.not_archive = r.not_archive
+				or has(m:lower(), "cannot open the file as")
+				or has(m:lower(), "is not archive")
+			r.open_failed = true
+			problem(r, "error", m)
+		end
 	end
-	if r.full_last and #open > 0 then
+	if r.full_last and r.open_failed then
 		problem(r, "warn", "Later volumes may be missing: " .. r.full_last .. " is full-sized")
 	end
-	r.opened = #open == 0 and #p.layers > 0
+	r.opened = not r.open_failed and not r.header_encrypted and #p.layers > 0
+	r.not_archive = r.not_archive and #p.layers == 0
 	local types = {}
 	for _, layer in ipairs(p.layers) do
 		types[#types + 1] = prop(layer, "Type")
@@ -749,11 +898,21 @@ local function check(job, url, set, target)
 	if r.format == "" then
 		-- A split volume's own extension is its number; use the one before.
 		local name = set and set.kind == "split" and target.stem or target.name
-		r.format = ((name or ""):match("%.([^.]+)$") or "?") .. " (by extension)"
+		local ext = (name or ""):match("%.([^.]+)$")
+		r.format = (ext or "?") .. (r.header_encrypted and "" or " (by extension)")
 	end
-	r.encryption = (r.header_encrypted or #open == 0) and encryption(p, r.header_encrypted) or "?"
+	if r.header_encrypted or not r.open_failed then
+		r.protect = protection(p, r.header_encrypted, r.format)
+	end
 	absorb(r, p)
 	if not r.opened then
+		return rows_of(r)
+	end
+
+	-- A huge archive is listed but not decompressed on hover.
+	local max_test = get_max_test() or DEFAULT_MAX_TEST
+	if max_test > 0 and r.disk > max_test then
+		r.skipped = string.format("Too large to test on hover (over %s). Structure only.", human(max_test))
 		return rows_of(r)
 	end
 
@@ -781,6 +940,11 @@ function M:peek(job)
 	local rows = load(key)
 
 	if not rows then
+		-- Scrolling past an archive shouldn't start a test for each one.
+		ya.sleep(DEBOUNCE)
+		if hovered() ~= url then
+			return
+		end
 		local set = scan(file)
 		local target = set and set.target and file.url.parent:join(set.target) or file.url
 		local set_key = set and tostring(target) .. "\0" .. key:match("[^\0]*$")
@@ -804,6 +968,226 @@ end
 
 function M:seek(job)
 	require("code"):seek(job)
+end
+
+-- Extracting -------------------------------------------------------------------
+
+local function notify(content, level, timeout)
+	ya.notify({ title = "Archive", content = content, level = level or "info", timeout = timeout or 4 })
+end
+
+-- The folder name for an archive's contents: the file name without its
+-- extension, volume number or .tar.
+local function stem(name)
+	local kind, base = classify(name)
+	local s
+	if kind == "split" then
+		s = base:gsub("%.[^.]+$", "")
+	elseif kind then
+		s = base
+	else
+		s = name:gsub("%.[^.]+$", "")
+	end
+	if s:lower():match("%.tar$") then
+		s = s:sub(1, -5)
+	end
+	return s ~= "" and s or "extracted"
+end
+
+-- True when 7-Zip can see the archive holds locked data, so an unar failure
+-- is a password problem and not damage.
+local function looks_locked(path)
+	local child = spawn({ "l", "-slt", "-sccUTF-8", "-bsp0", "-p", "--", path })
+	if not child then
+		return false
+	end
+	local out = child:wait_with_output()
+	local text = out and (out.stdout or "") .. (out.stderr or "") or ""
+	return has(text, "Encrypted = +") or is_locked_msg(text)
+end
+
+-- Runs unar into `tmp`. Returns "ok", "password" or "fail" with a message.
+local function unar_run(path, tmp, pw)
+	local args = { "-q", "-D", "-k", "skip", "-o", tmp }
+	if pw then
+		args[#args + 1] = "-p"
+		args[#args + 1] = pw
+	end
+	args[#args + 1] = path
+	local out, err = Command("unar"):arg(args):stdout(Command.PIPED):stderr(Command.PIPED):output()
+	if not out then
+		return "missing", tostring(err)
+	elseif out.status.success then
+		return "ok"
+	end
+	local text = (out.stdout or "") .. "\n" .. (out.stderr or "")
+	local low = text:lower()
+	if has(low, "password") then
+		return "password"
+	elseif has(low, "decrunch") then
+		return looks_locked(path) and "password" or "fail", "The data is damaged"
+	end
+	-- The first line that says what failed, else the last line.
+	local pick, last
+	for raw in text:gmatch("[^\r\n]+") do
+		local l = raw
+		if l:sub(1, #path) == path then
+			l = l:sub(#path + 1):gsub("^:%s*", "")
+		end
+		if l ~= "" then
+			last = l
+			local low = l:lower()
+			pick = pick or ((has(low, "fail") or has(low, "couldn't")) and l or nil)
+		end
+	end
+	return "fail", clean(pick or last or "unar failed")
+end
+
+-- Extracts one archive next to itself. Everything lands in a hidden folder
+-- first, so a wrong password or a failure leaves nothing behind. Returns the
+-- result's name, or nil with a reason.
+local function extract_one(target, shared)
+	local path, dest = tostring(target), target.parent
+	local name = tostring(target.name)
+	local tmp = fs.unique("dir", dest:join(".extract"))
+	if not fs.create("dir_all", tmp) then
+		return nil, "can't write next to the archive"
+	end
+
+	local pw, asked = shared.pw, 0
+	while true do
+		local kind, msg = unar_run(path, tostring(tmp), pw)
+		if kind == "ok" then
+			break
+		end
+		fs.remove("dir_all", tmp)
+		if kind == "missing" then
+			shared.stop = "unar isn't installed (brew install unar)"
+			return nil, shared.stop
+		elseif kind == "fail" then
+			return nil, msg
+		end
+		asked = asked + 1
+		if asked > MAX_TRIES then
+			return nil, "wrong password"
+		end
+		local value, event = ya.input({
+			title = asked == 1 and "Password: " .. clean(name)
+				or string.format("Wrong password (%d/%d)", asked - 1, MAX_TRIES),
+			value = "",
+			obscure = true,
+			pos = { "center", w = 60 },
+		})
+		if event ~= 1 then
+			return nil, "skipped"
+		end
+		pw = value
+		fs.create("dir_all", tmp)
+	end
+	shared.pw = pw
+
+	local entries = fs.read_dir(tmp, {}) or {}
+	if #entries == 0 then
+		fs.remove("dir_all", tmp)
+		return nil, "the archive is empty"
+	end
+	-- A lone top-level item is moved out; several get a folder named after the
+	-- archive. Clashes get a numbered name.
+	local final
+	if #entries == 1 then
+		local e = entries[1]
+		final = fs.unique(e.cha.is_dir and "dir" or "file", dest:join(e.name))
+		local ok, err = fs.rename(e.url, final)
+		fs.remove("dir_all", tmp)
+		if not ok then
+			return nil, "couldn't move the result: " .. tostring(err)
+		end
+	else
+		final = fs.unique("dir", dest:join(stem(name)))
+		local ok, err = fs.rename(tmp, final)
+		if not ok then
+			fs.remove("dir_all", tmp)
+			return nil, "couldn't move the result: " .. tostring(err)
+		end
+	end
+	return tostring(final.name)
+end
+
+local function extract()
+	if not claim() then
+		return
+	end
+	local list, jobs, seen, failed, done = targets(), {}, {}, {}, 0
+	for _, u in ipairs(list) do
+		local url = Url(u)
+		local name = tostring(url.name)
+		local set = scan({ name = name, url = url })
+		if set and not set.target then
+			failed[#failed + 1] = clean(name) .. ": a volume is missing"
+		else
+			local target = set and url.parent:join(set.target) or url
+			if not seen[tostring(target)] then
+				seen[tostring(target)] = true
+				jobs[#jobs + 1] = target
+			end
+		end
+	end
+
+	local shared, skipped = {}, 0
+	for _, target in ipairs(jobs) do
+		local name = tostring(target.name)
+		notify("Extracting " .. clean(name) .. "…", "info", 2)
+		local result, reason = extract_one(target, shared)
+		if result then
+			done = done + 1
+			if #jobs == 1 then
+				notify("Extracted " .. clean(name) .. " to " .. clean(result), "info", 4)
+			end
+		elseif reason == "skipped" then
+			skipped = skipped + 1
+		else
+			failed[#failed + 1] = clean(name) .. ": " .. reason
+		end
+		if shared.stop then
+			break
+		end
+	end
+	release()
+
+	if #jobs == 1 and done == 1 and #failed == 0 then
+		return
+	end
+	local out = {}
+	if done > 0 then
+		out[#out + 1] = string.format("Extracted %d archive%s", done, done == 1 and "" or "s")
+	end
+	if skipped > 0 then
+		out[#out + 1] = string.format("Skipped %d", skipped)
+	end
+	for _, f in ipairs(failed) do
+		out[#out + 1] = "Failed: " .. f
+	end
+	if #out == 0 then
+		out[1] = "Nothing to extract"
+	end
+	notify(table.concat(out, "\n"), #failed > 0 and "error" or "info", 8)
+end
+
+function M:entry(job)
+	if job.args[1] == "extract" then
+		local ok, err = pcall(extract)
+		if not ok then
+			release()
+			notify("Extract failed: " .. clean(err), "error", 8)
+		end
+	end
+end
+
+function M:setup(opts)
+	local max = opts and tonumber(opts.max_test_size)
+	if max then
+		set_max_test(max)
+	end
 end
 
 return M
