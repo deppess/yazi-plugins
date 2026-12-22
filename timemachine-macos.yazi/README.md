@@ -6,6 +6,8 @@ The overlay has three columns like Yazi: the parent folder, the current folder a
 
 Each backup is mounted read-only from its APFS snapshot while the overlay is open and unmounted when it closes. Restores go beside the original as `name (restored YYYY-MM-DD)` and never overwrite anything.
 
+Requires macOS with Time Machine, and a Time Machine destination such as a NAS share or disk.
+
 ## Installation
 
 ```sh
@@ -35,9 +37,7 @@ desc = "Start a Time Machine backup"
 on   = ["B", "x"]
 run  = "plugin timemachine-macos -- stop"
 desc = "Stop the Time Machine backup"
-```
 
-```toml
 [[mgr.prepend_keymap]]
 on   = ["B", "i"]
 run  = "plugin timemachine-macos -- info"
@@ -54,8 +54,8 @@ Keys in the overlay: `j` `k` move, `h` `l` change folder, `[` `]` change backup,
 
 The terminal needs Full Disk Access to read protected folders in a backup.
 
-Note that the keybindings above are just examples, please tune them as needed.
+Note that the keybindings above are just examples, please tune them up as needed to ensure they don't conflict with your other actions/plugins.
 
 ## License
 
-PolyForm Strict License 1.0.0 (`SPDX-License-Identifier: PolyForm-Strict-1.0.0`).
+This plugin is licensed under PolyForm Strict License 1.0.0 (`SPDX-License-Identifier: PolyForm-Strict-1.0.0`). For more information check the [LICENSE](LICENSE) file.

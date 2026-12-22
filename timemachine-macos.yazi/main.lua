@@ -843,7 +843,8 @@ function M:setup(opts)
 				if s.phase == "Copying" and s.total then
 					pct = pct .. string.format("· %s / %s ", human(s.bytes), human(s.total))
 				end
-				body[#body + 1] = ui.Span(string.rep("█", filled) .. string.rep("░", BAR_W - filled) .. " "):fg(bg):bg(rest)
+				body[#body + 1] =
+					ui.Span(string.rep("█", filled) .. string.rep("░", BAR_W - filled) .. " "):fg(bg):bg(rest)
 			end
 			body[#body + 1] = ui.Span(pct):fg(bg):bg(rest)
 		elseif full then
