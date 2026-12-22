@@ -132,7 +132,7 @@ local function read_status()
 	local progress
 	if phase == "Copying" and pct and pct >= 0 then
 		-- Earlier phases fill the first slice of the bar.
-		progress = (1 - frac) + frac * pct
+		progress = frac > 0 and ((1 - frac) + frac * pct) or pct
 	elseif phase == "Finishing" or phase == "ThinningPostBackup" then
 		progress = 1
 	else
@@ -693,24 +693,32 @@ function M:setup(opts)
 	local rest = opts.rest or "#3b4261"
 	local label = opts.label or " Time Machine "
 
-	parent:children_add(function()
+	parent:children_add(function(self)
 		local s = st.tm_status
 		if not s or not s.running then
 			return
 		end
+		-- The status bar shares its row with mode, size, name and permissions,
+		-- so shrink to fit and vanish on narrow panes instead of squeezing them.
+		local width = (self._area and self._area.w) or 0
+		if width < 70 then
+			return
+		end
+		local full = width >= 120
 		local spans = {
-			ui.Span(label):fg(fg):bg(bg):bold(),
+			ui.Span(full and label or " TM "):fg(fg):bg(bg):bold(),
 		}
 		if s.progress then
-			local filled = math.floor(s.progress * BAR_W + 0.5)
-			local text = s.phase == "Copying"
-					and s.total
-					and string.format(" %d%% · %s / %s ", s.progress * 100, human(s.bytes), human(s.total))
-				or string.format(" %d%% ", s.progress * 100)
-			local bar = string.rep("█", filled) .. string.rep("░", BAR_W - filled)
-			spans[#spans + 1] = ui.Span(" " .. bar):fg(bg):bg(rest)
-			spans[#spans + 1] = ui.Span(text):fg(bg):bg(rest)
-		else
+			local pct = string.format(" %d%% ", math.min(100, math.floor(s.progress * 100)))
+			if full then
+				local filled = math.floor(s.progress * BAR_W + 0.5)
+				if s.phase == "Copying" and s.total then
+					pct = pct .. string.format("· %s / %s ", human(s.bytes), human(s.total))
+				end
+				spans[#spans + 1] = ui.Span(" " .. string.rep("█", filled) .. string.rep("░", BAR_W - filled)):fg(bg):bg(rest)
+			end
+			spans[#spans + 1] = ui.Span(pct):fg(bg):bg(rest)
+		elseif full then
 			spans[#spans + 1] = ui.Span(" " .. (s.phase or "Working") .. "… "):fg(bg):bg(rest)
 		end
 		return ui.Line(spans)
