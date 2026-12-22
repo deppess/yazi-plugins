@@ -1,6 +1,6 @@
 # timemachine-macos.yazi
 
-Browse Time Machine backups from a Yazi overlay, restore files and folders, and start a backup with a progress item in the status bar.
+Browse Time Machine backups from a Yazi overlay, restore files and folders, and run backups by hand with a progress item in the status bar. Automatic backups can be switched off, so a backup only happens when you start one.
 
 The overlay has three columns like Yazi: the parent folder, the current folder and an info pane with size, kind, dates and how the item looks today. It opens at the folder you are in, as it was in the newest backup. `[` and `]` step through older and newer backups.
 
@@ -36,6 +36,22 @@ on   = ["B", "x"]
 run  = "plugin timemachine-macos -- stop"
 desc = "Stop the Time Machine backup"
 ```
+
+```toml
+[[mgr.prepend_keymap]]
+on   = ["B", "a"]
+run  = "plugin timemachine-macos -- auto"
+desc = "Turn automatic Time Machine backups on or off"
+
+[[mgr.prepend_keymap]]
+on   = ["B", "i"]
+run  = "plugin timemachine-macos -- info"
+desc = "Show Time Machine status"
+```
+
+`auto` flips the system's automatic backup schedule through the macOS administrator prompt, so the plugin never sees a password. With it off, backups run only when you start one with `backup`. `info` shows whether automatic backups are on, the running phase and percentage, and the latest backup.
+
+Progress comes from `tmutil status`, which is system wide: any Yazi session, even one opened mid backup, shows the item and says when the backup finishes. It refreshes as you move around, not on a timer, and it hides itself on narrow terminals.
 
 Keys in the overlay: `j` `k` move, `h` `l` change folder, `[` `]` change backup, `space` marks, `r` restores the marked items or the hovered one, `b` starts a backup, `q` or `Esc` closes. Click selects, double-click opens a folder, scroll moves.
 

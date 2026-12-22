@@ -105,9 +105,17 @@ local take_action = ya.sync(function(st)
 	end
 end)
 
-local set_status = ya.sync(function(st, status)
+-- Stores the latest reading and returns the previous one. A backup we just
+-- started may not report as running for a few seconds, so the placeholder is
+-- kept until `tmutil status` catches up or the grace period ends.
+local apply_status = ya.sync(function(st, status)
+	local prev = st.tm_status
+	if not (status and status.running) and prev and prev.starting and ya.time() - prev.starting < 20 then
+		return prev, prev
+	end
 	st.tm_status = status
 	ui.render()
+	return prev, status
 end)
 
 -- ── Backup status ─────────────────────────────────────────────────────────
@@ -147,13 +155,86 @@ local function read_status()
 	}
 end
 
+local function last_backup()
+	local out = run("perl", { "-e", "alarm shift; exec @ARGV", "15", "tmutil", "latestbackup" })
+	local y, mo, d, h, mi = (out or ""):match("(%d+)-(%d+)-(%d+)-(%d%d)(%d%d)%d*%.backup")
+	if y then
+		return string.format("%s-%s-%s %s:%s", y, mo, d, h, mi)
+	end
+end
+
 -- One read of `tmutil status`, never a loop: a polling loop is a Yazi task, and
 -- a task that lasts as long as a backup makes quitting prompt about it and
 -- keeps redrawing the screen. The status bar item refreshes on navigation
--- instead (see setup).
+-- instead (see setup). `tmutil status` is system wide, so any Yazi session
+-- picks up a backup started by another one, or by hand.
 local function watch_backup()
 	local s = read_status()
-	set_status(s and s.running and s or nil)
+	if not s then
+		return
+	end
+	local prev, now = apply_status(s.running and s or nil)
+	if prev and prev.starting and not (now and now.running) then
+		ya.notify({ title = "Time Machine", content = "Backup did not start", level = "warn", timeout = 5 })
+	elseif prev and prev.running and not (now and now.running) then
+		local when = last_backup()
+		ya.notify({
+			title = "Time Machine",
+			content = "Backup finished" .. (when and (", latest " .. when) or ""),
+			timeout = 5,
+		})
+	end
+end
+
+-- Automatic backups are the system's own schedule. Reading the setting needs
+-- no privileges, changing it does, so the change goes through the macOS
+-- administrator prompt instead of the plugin ever seeing a password.
+local function auto_enabled()
+	local out = run("defaults", { "read", "/Library/Preferences/com.apple.TimeMachine", "AutoBackup" })
+	if not out then
+		return nil
+	end
+	return out:match("^%s*1") ~= nil
+end
+
+local function toggle_auto()
+	local now = auto_enabled()
+	if now == nil then
+		return ya.notify({ title = "Time Machine", content = "Cannot read the backup schedule", level = "error", timeout = 5 })
+	end
+	local verb = now and "disable" or "enable"
+	local _, err = run("osascript", {
+		"-e",
+		'do shell script "/usr/bin/tmutil ' .. verb .. '" with administrator privileges',
+	})
+	local after = auto_enabled()
+	if after == nil or after == now then
+		local why = (err or ""):match("User canceled") and "cancelled" or ((err or "failed"):gsub("%s+$", ""))
+		return ya.notify({ title = "Time Machine", content = "Schedule unchanged: " .. why, level = "warn", timeout = 5 })
+	end
+	ya.notify({
+		title = "Time Machine",
+		content = after and "Automatic backups on" or "Automatic backups off, backups are manual",
+		timeout = 4,
+	})
+end
+
+local function show_info()
+	local lines = {}
+	local auto = auto_enabled()
+	lines[#lines + 1] = "Automatic backups: " .. (auto == nil and "unknown" or (auto and "on" or "off (manual only)"))
+	local s = read_status()
+	if s and s.running then
+		local pct = s.progress and string.format(" %d%%", math.min(100, math.floor(s.progress * 100))) or ""
+		local size = (s.phase == "Copying" and s.total) and (", " .. human(s.bytes) .. " / " .. human(s.total)) or ""
+		lines[#lines + 1] = "Running: " .. (s.phase or "working") .. pct .. size
+		apply_status(s)
+	else
+		lines[#lines + 1] = "Running: no"
+		apply_status(nil)
+	end
+	lines[#lines + 1] = "Latest backup: " .. (last_backup() or "none")
+	ya.notify({ title = "Time Machine", content = table.concat(lines, "\n"), timeout = 8 })
 end
 
 local function start_backup()
@@ -163,7 +244,7 @@ local function start_backup()
 		return
 	end
 	ya.notify({ title = "Time Machine", content = "Backup started", timeout = 3 })
-	set_status({ running = true, phase = "Starting" })
+	apply_status({ running = true, phase = "Starting", starting = ya.time() })
 end
 
 local function stop_backup()
@@ -728,7 +809,7 @@ function M:setup(opts)
 	local last = 0
 	local function check(force)
 		local now = ya.time()
-		if force ~= true and now - last < 3 then
+		if force ~= true and now - last < 2 then
 			return
 		end
 		last = now
@@ -1024,6 +1105,10 @@ function M:entry(job)
 		start_backup()
 	elseif arg == "stop" then
 		stop_backup()
+	elseif arg == "auto" then
+		toggle_auto()
+	elseif arg == "info" then
+		show_info()
 	elseif arg == "watch" then
 		watch_backup()
 	end
