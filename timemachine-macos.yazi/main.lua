@@ -43,10 +43,41 @@ local MEDIA = {
 
 -- ── Helpers ───────────────────────────────────────────────────────────────
 
+-- Set TM_YAZI_LOG to a file path to log every command the plugin runs, with
+-- its result and stderr. Meant for debugging; nothing is logged otherwise.
+local LOG = os.getenv("TM_YAZI_LOG")
+local function log(msg)
+	if LOG and LOG ~= "" then
+		Command("sh")
+			:arg({ "-c", 'printf "%s %s\\n" "$(date +%T)" "$1" >> "$2"', "sh", msg, LOG })
+			:stdout(Command.PIPED)
+			:stderr(Command.PIPED)
+			:output()
+	end
+end
+
+local function notify(opts)
+	log("notify " .. (opts.level or "info") .. ": " .. tostring(opts.content):gsub("\n", " | "))
+	ya.notify(opts)
+end
+
 local function run(cmd, args)
 	local child = Command(cmd):arg(args):stdout(Command.PIPED):stderr(Command.PIPED):output()
 	if not child then
+		log("run " .. cmd .. " " .. table.concat(args, " ") .. " -> could not run")
 		return nil, "could not run " .. cmd
+	end
+	if LOG then
+		log(
+			string.format(
+				"run %s %s -> ok=%s out=%q err=%q",
+				cmd,
+				table.concat(args, " "),
+				tostring(child.status.success),
+				(child.stdout or ""):sub(1, 300),
+				(child.stderr or ""):sub(1, 300)
+			)
+		)
 	end
 	return child.status.success and child.stdout or nil, child.stderr
 end
@@ -108,9 +139,9 @@ end)
 -- Stores the latest reading and returns the previous one. A backup we just
 -- started may not report as running for a few seconds, so the placeholder is
 -- kept until `tmutil status` catches up or the grace period ends.
-local apply_status = ya.sync(function(st, status)
+local apply_status = ya.sync(function(st, status, force)
 	local prev = st.tm_status
-	if not (status and status.running) and prev and prev.starting and ya.time() - prev.starting < 20 then
+	if not force and not (status and status.running) and prev and prev.starting and ya.time() - prev.starting < 20 then
 		return prev, prev
 	end
 	st.tm_status = status
@@ -155,12 +186,36 @@ local function read_status()
 	}
 end
 
+-- `tmutil latestbackup` needs root-level access to the backup and can come back
+-- empty, so the preferences Time Machine keeps for itself are the fallback:
+-- they list every snapshot date (in UTC) and need no privileges or mounts.
+local function last_backup_from_prefs()
+	local out = run("defaults", { "read", "/Library/Preferences/com.apple.TimeMachine", "Destinations" })
+	local block = (out or ""):match("SnapshotDates%s*=%s*%((.-)%)")
+	local last
+	for stamp in (block or ""):gmatch('"(%d+%-%d+%-%d+ %d+:%d+:%d+) %+0000"') do
+		last = stamp
+	end
+	if not last then
+		return nil
+	end
+	local local_time = run("sh", {
+		"-c",
+		'date -r "$(date -j -u -f "%Y-%m-%d %H:%M:%S" "$1" +%s)" "+%Y-%m-%d %H:%M"',
+		"sh",
+		last,
+	})
+	return local_time and local_time:gsub("%s+$", "") or nil
+end
+
 local function last_backup()
 	local out = run("perl", { "-e", "alarm shift; exec @ARGV", "15", "tmutil", "latestbackup" })
 	local y, mo, d, h, mi = (out or ""):match("(%d+)-(%d+)-(%d+)-(%d%d)(%d%d)%d*%.backup")
 	if y then
 		return string.format("%s-%s-%s %s:%s", y, mo, d, h, mi)
 	end
+	log("latestbackup gave nothing, using the preferences")
+	return last_backup_from_prefs()
 end
 
 -- One read of `tmutil status`, never a loop: a polling loop is a Yazi task, and
@@ -175,10 +230,17 @@ local function watch_backup()
 	end
 	local prev, now = apply_status(s.running and s or nil)
 	if prev and prev.starting and not (now and now.running) then
-		ya.notify({ title = "Time Machine", content = "Backup did not start", level = "warn", timeout = 5 })
+		-- Never saw it running: either it finished between two looks or it never
+		-- started. A newer latest backup than before the start tells which.
+		local when = last_backup()
+		if when and when ~= prev.before then
+			notify({ title = "Time Machine", content = "Backup finished, latest " .. when, timeout = 5 })
+		else
+			notify({ title = "Time Machine", content = "Backup did not start", level = "warn", timeout = 5 })
+		end
 	elseif prev and prev.running and not (now and now.running) then
 		local when = last_backup()
-		ya.notify({
+		notify({
 			title = "Time Machine",
 			content = "Backup finished" .. (when and (", latest " .. when) or ""),
 			timeout = 5,
@@ -186,37 +248,14 @@ local function watch_backup()
 	end
 end
 
--- Automatic backups are the system's own schedule. Reading the setting needs
--- no privileges, changing it does, so the change goes through the macOS
--- administrator prompt instead of the plugin ever seeing a password.
+-- Whether the system schedules backups itself. Read only: switching automatic
+-- backups on or off is done in System Settings.
 local function auto_enabled()
 	local out = run("defaults", { "read", "/Library/Preferences/com.apple.TimeMachine", "AutoBackup" })
 	if not out then
 		return nil
 	end
 	return out:match("^%s*1") ~= nil
-end
-
-local function toggle_auto()
-	local now = auto_enabled()
-	if now == nil then
-		return ya.notify({ title = "Time Machine", content = "Cannot read the backup schedule", level = "error", timeout = 5 })
-	end
-	local verb = now and "disable" or "enable"
-	local _, err = run("osascript", {
-		"-e",
-		'do shell script "/usr/bin/tmutil ' .. verb .. '" with administrator privileges',
-	})
-	local after = auto_enabled()
-	if after == nil or after == now then
-		local why = (err or ""):match("User canceled") and "cancelled" or ((err or "failed"):gsub("%s+$", ""))
-		return ya.notify({ title = "Time Machine", content = "Schedule unchanged: " .. why, level = "warn", timeout = 5 })
-	end
-	ya.notify({
-		title = "Time Machine",
-		content = after and "Automatic backups on" or "Automatic backups off, backups are manual",
-		timeout = 4,
-	})
 end
 
 local function show_info()
@@ -233,23 +272,31 @@ local function show_info()
 		lines[#lines + 1] = "Running: no"
 		apply_status(nil)
 	end
-	lines[#lines + 1] = "Latest backup: " .. (last_backup() or "none")
-	ya.notify({ title = "Time Machine", content = table.concat(lines, "\n"), timeout = 8 })
+	lines[#lines + 1] = "Latest backup: " .. (last_backup() or "unknown")
+	notify({ title = "Time Machine", content = table.concat(lines, "\n"), timeout = 8 })
 end
 
 local function start_backup()
+	local before = last_backup()
 	local _, err = run("tmutil", { "startbackup" })
 	if err and err ~= "" and not run("tmutil", { "status" }) then
-		ya.notify({ title = "Time Machine", content = "Could not start: " .. err, level = "error", timeout = 6 })
+		notify({ title = "Time Machine", content = "Could not start: " .. err, level = "error", timeout = 6 })
 		return
 	end
-	ya.notify({ title = "Time Machine", content = "Backup started", timeout = 3 })
-	apply_status({ running = true, phase = "Starting", starting = ya.time() })
+	notify({ title = "Time Machine", content = "Backup started", timeout = 3 })
+	apply_status({ running = true, phase = "Starting", starting = ya.time(), before = before })
 end
 
 local function stop_backup()
+	local s = read_status()
+	if s and not s.running then
+		apply_status(nil, true)
+		return notify({ title = "Time Machine", content = "No backup is running", timeout = 3 })
+	end
 	run("tmutil", { "stopbackup" })
-	ya.notify({ title = "Time Machine", content = "Stopping backup", timeout = 3 })
+	-- A cancel is not a finish: drop the item now, without the finished notice.
+	apply_status(nil, true)
+	notify({ title = "Time Machine", content = "Backup cancelled", timeout = 3 })
 end
 
 -- ── Reachability ──────────────────────────────────────────────────────────
@@ -277,7 +324,7 @@ local function reachable()
 end
 
 local function unavailable()
-	ya.notify({
+	notify({
 		title = "Time Machine",
 		content = "Backup disk not reachable, not on the home network",
 		level = "info",
@@ -769,9 +816,8 @@ function M:setup(opts)
 	local st = self
 	local parent = opts.parent == "Header" and Header or Status
 	local align = parent[opts.align == "left" and "LEFT" or "RIGHT"]
-	local fg = opts.fg or "#1a1b26"
 	local bg = opts.bg or "#7aa2f7"
-	local rest = opts.rest or "#3b4261"
+	local rest = opts.rest or "#292e42"
 	local label = opts.label or " Time Machine "
 
 	parent:children_add(function(self)
@@ -786,22 +832,30 @@ function M:setup(opts)
 			return
 		end
 		local full = width >= 120
-		local spans = {
-			ui.Span(full and label or " TM "):fg(fg):bg(bg):bold(),
-		}
+		-- One rounded pill, like the percentage and position pills beside it:
+		-- caps from the theme's right separators, accent text on the dark fill.
+		local sep = (th.status and th.status.sep_right) or {}
+		local body = { ui.Span(full and label or " TM "):fg(bg):bg(rest):bold() }
 		if s.progress then
-			local pct = string.format(" %d%% ", math.min(100, math.floor(s.progress * 100)))
+			local pct = string.format("%d%% ", math.min(100, math.floor(s.progress * 100)))
 			if full then
 				local filled = math.floor(s.progress * BAR_W + 0.5)
 				if s.phase == "Copying" and s.total then
 					pct = pct .. string.format("· %s / %s ", human(s.bytes), human(s.total))
 				end
-				spans[#spans + 1] = ui.Span(" " .. string.rep("█", filled) .. string.rep("░", BAR_W - filled)):fg(bg):bg(rest)
+				body[#body + 1] = ui.Span(string.rep("█", filled) .. string.rep("░", BAR_W - filled) .. " "):fg(bg):bg(rest)
 			end
-			spans[#spans + 1] = ui.Span(pct):fg(bg):bg(rest)
+			body[#body + 1] = ui.Span(pct):fg(bg):bg(rest)
 		elseif full then
-			spans[#spans + 1] = ui.Span(" " .. (s.phase or "Working") .. "… "):fg(bg):bg(rest)
+			body[#body + 1] = ui.Span((s.phase or "Working") .. "… "):fg(bg):bg(rest)
+		else
+			body[#body + 1] = ui.Span(""):bg(rest)
 		end
+		local spans = { ui.Span(sep.open or ""):fg(rest) }
+		for _, span in ipairs(body) do
+			spans[#spans + 1] = span
+		end
+		spans[#spans + 1] = ui.Span(sep.close or ""):fg(rest)
 		return ui.Line(spans)
 	end, opts.order or 2500, align)
 
@@ -866,12 +920,12 @@ end
 local function browse()
 	local backups = list_backups()
 	if #backups == 0 then
-		ya.notify({ title = "Time Machine", content = "No backups found", level = "warn", timeout = 5 })
+		notify({ title = "Time Machine", content = "No backups found", level = "warn", timeout = 5 })
 		return
 	end
 	local dev = destination_device()
 	if not dev then
-		ya.notify({
+		notify({
 			title = "Time Machine",
 			content = "The backup disk isn't mounted. Start a backup or open Time Machine once, then try again.",
 			level = "warn",
@@ -890,7 +944,7 @@ local function browse()
 		local b = backups[i]
 		local root, err = snapshot_root(b, dev)
 		if not root then
-			ya.notify({
+			notify({
 				title = "Time Machine",
 				content = "Could not open this backup: " .. (err or ""),
 				level = "error",
@@ -990,7 +1044,7 @@ local function browse()
 		for _, src in ipairs(targets) do
 			local live = src:sub(#m.root + 1)
 			local is_dir = (stat_of(src) or {}).kind == "Directory"
-			ya.notify({ title = "Time Machine", content = "Restoring " .. basename(src) .. "…", timeout = 2 })
+			notify({ title = "Time Machine", content = "Restoring " .. basename(src) .. "…", timeout = 2 })
 			local target, err = restore_one(src, live, is_dir)
 			if target then
 				done[#done + 1] = basename(target)
@@ -1002,9 +1056,9 @@ local function browse()
 		m.marks = {}
 		set_view({ marks = m.marks })
 		if failed then
-			ya.notify({ title = "Time Machine", content = "Restore failed: " .. failed, level = "error", timeout = 8 })
+			notify({ title = "Time Machine", content = "Restore failed: " .. failed, level = "error", timeout = 8 })
 		elseif #done > 0 then
-			ya.notify({
+			notify({
 				title = "Time Machine",
 				content = "Restored beside the original:\n" .. table.concat(done, "\n"),
 				timeout = 6,
@@ -1086,6 +1140,9 @@ end
 
 function M:entry(job)
 	local arg = tostring(job.args and job.args[1] or ""):gsub("[\"']", "")
+	if arg ~= "watch" then
+		log("entry " .. arg)
+	end
 	if arg == "browse" then
 		if reachable() then
 			-- Whatever goes wrong, never leave the overlay or mounts behind.
@@ -1093,7 +1150,7 @@ function M:entry(job)
 			if not ok then
 				overlay_close()
 				unmount_all()
-				ya.notify({ title = "Time Machine", content = tostring(err), level = "error", timeout = 8 })
+				notify({ title = "Time Machine", content = tostring(err), level = "error", timeout = 8 })
 			end
 		else
 			unavailable()
@@ -1105,8 +1162,6 @@ function M:entry(job)
 		start_backup()
 	elseif arg == "stop" then
 		stop_backup()
-	elseif arg == "auto" then
-		toggle_auto()
 	elseif arg == "info" then
 		show_info()
 	elseif arg == "watch" then

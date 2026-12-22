@@ -39,23 +39,18 @@ desc = "Stop the Time Machine backup"
 
 ```toml
 [[mgr.prepend_keymap]]
-on   = ["B", "a"]
-run  = "plugin timemachine-macos -- auto"
-desc = "Turn automatic Time Machine backups on or off"
-
-[[mgr.prepend_keymap]]
 on   = ["B", "i"]
 run  = "plugin timemachine-macos -- info"
 desc = "Show Time Machine status"
 ```
 
-`auto` flips the system's automatic backup schedule through the macOS administrator prompt, so the plugin never sees a password. With it off, backups run only when you start one with `backup`. `info` shows whether automatic backups are on, the running phase and percentage, and the latest backup.
+`info` shows whether automatic backups are on, the running phase and percentage, and the latest backup. Switching automatic backups on or off is done in System Settings; with them off, a backup runs only when you start one with `backup`.
 
 Progress comes from `tmutil status`, which is system wide: any Yazi session, even one opened mid backup, shows the item and says when the backup finishes. It refreshes as you move around, not on a timer, and it hides itself on narrow terminals.
 
 Keys in the overlay: `j` `k` move, `h` `l` change folder, `[` `]` change backup, `space` marks, `r` restores the marked items or the hovered one, `b` starts a backup, `q` or `Esc` closes. Click selects, double-click opens a folder, scroll moves.
 
-`setup()` takes optional `parent` (`"Status"` or `"Header"`), `align` (`"left"` or `"right"`), `order`, `label`, `fg`, `bg` and `rest`.
+`setup()` takes optional `parent` (`"Status"` or `"Header"`), `align` (`"left"` or `"right"`), `order`, `label`, `bg` (the accent text) and `rest` (the pill fill).
 
 The terminal needs Full Disk Access to read protected folders in a backup.
 
