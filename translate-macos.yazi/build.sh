@@ -23,7 +23,10 @@ for interface in "$interfaces"/*-apple-macos.swiftinterface; do
 	cat "$interface" "$here/speech-spi.swiftinterface" > "$target"
 done
 
-xcrun swiftc -O -parse-as-library -I "$work/include" -module-cache-path "$work/cache" \
+# TRANSLATE_BUILD_FLAGS=-DTRANSLATE_DEBUG builds a helper that can print transcripts
+# (with TRANSLATE_DEBUG=1 set at run time). Never set it for the cached helper.
+# shellcheck disable=SC2086
+xcrun swiftc -O -parse-as-library ${TRANSLATE_BUILD_FLAGS:-} -I "$work/include" -module-cache-path "$work/cache" \
 	-Xlinker -weak_framework -Xlinker Speech \
 	-o "$work/translate" "$here/translate.swift"
 mv "$work/translate" "$out"

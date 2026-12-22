@@ -42,7 +42,11 @@ When no language holds 70% of what the detector heard, or it was unsure througho
 
 Because the detector isn't public API, `build.sh` builds the helper against a copy of the SDK's Speech interface with the declarations in `speech-spi.swiftinterface` added, and weak-links Speech. On a macOS without the detector, auto-detection says so, and a language code still works.
 
-To see what the detector heard, run the helper directly: `TRANSLATE_DEBUG=1 ~/Library/Caches/translate-macos/translate <video> <output.srt> auto en`.
+## Privacy
+
+Speech and translation run on the Mac with installed models only, and the helper has no network code. The only thing written is the subtitle file, readable by you alone (mode 600). No transcript, log or cache of what was heard or translated is kept: the task log carries progress lines only, and the helper's debug output is compiled out.
+
+To see what the detector heard, build a debug helper, which prints transcripts to the terminal: `TRANSLATE_BUILD_FLAGS=-DTRANSLATE_DEBUG ./build.sh /tmp/translate-debug`, then `TRANSLATE_DEBUG=1 /tmp/translate-debug <video> <output.srt> auto en`.
 
 ## Mixed languages and unclear passages
 

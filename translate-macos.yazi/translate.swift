@@ -19,6 +19,11 @@ import Translation
 let pauseSeconds = 1.0
 let maxSentenceSeconds = 20.0
 
+// The most a word is taken to need: a quarter second and 0.12 per letter, well over
+// ordinary speech. Time a word is stamped with beyond that is silence before it.
+let secondsPerWord = 0.25
+let secondsPerLetter = 0.12
+
 // Subtitle layout, after Netflix's timed text guidelines: at most two lines and seven
 // seconds, at least five-sixths of a second and time to read at 17 characters a
 // second, and two frames between subtitles.
@@ -56,6 +61,10 @@ let trialWindows = 3
 let retryScore = 0.5
 let dropScore = 0.35
 
+// Stands in for the confidence of a model that reports none: above both thresholds, so
+// its sentences are kept, yet below what another language's model needs to replace them.
+let unreportedConfidence = 0.55
+
 // Another language's model only takes over a passage when it is at least `switchScore`
 // sure, and `switchMargin` surer than the model that heard it first. The detector is
 // often sure of a wrong language over noise, music or mumbling, and a wrong model then
@@ -67,7 +76,13 @@ let switchMargin = 0.15
 // The detector needs about this much audio to say anything useful.
 let minIdentifySeconds = 1.5
 
+// Debug output prints what was heard and translated, so it is compiled out of the
+// shipped helper. Only a build with -D TRANSLATE_DEBUG (see build.sh) has it.
+#if TRANSLATE_DEBUG
 let debugging = ProcessInfo.processInfo.environment["TRANSLATE_DEBUG"] != nil
+#else
+let debugging = false
+#endif
 
 func debug(_ message: @autoclosure () -> String) {
 	if debugging { try? FileHandle.standardError.write(contentsOf: Data((message() + "\n").utf8)) }
@@ -136,10 +151,13 @@ struct Sentence {
 	var start: Double { words.first?.start ?? 0 }
 	var end: Double { words.last?.end ?? 0 }
 
-	// The model's confidence in the sentence, weighted by the length of each word.
+	// The model's confidence in the sentence, weighted by the length of each word. Some
+	// models, such as Dictation's Polish, report none; that is unknown, not zero, and
+	// would otherwise get every sentence dropped as noise.
 	var confidence: Double {
 		let total = words.reduce(0) { $0 + $1.text.count }
 		guard total > 0 else { return 0 }
+		guard words.contains(where: { $0.confidence != nil }) else { return unreportedConfidence }
 		return words.reduce(0) { $0 + ($1.confidence ?? 0) * Double($1.text.count) } / Double(total)
 	}
 
@@ -750,10 +768,17 @@ struct SentenceBuilder {
 	private var words: [Word] = []
 
 	// Adds a word, and returns the sentences it completed.
-	mutating func add(_ word: Word) -> [Sentence] {
+	mutating func add(_ original: Word) -> [Sentence] {
+		var word = original
 		var done: [Sentence] = []
-		if let last = words.last, word.start - last.end > pauseSeconds || word.end - words[0].start > maxSentenceSeconds {
-			done = flush()
+		if let last = words.last {
+			let tight = SentenceBuilder.tightened(word)
+			if tight.start - last.end > pauseSeconds {
+				word = tight
+				done = flush()
+			} else if word.end - words[0].start > maxSentenceSeconds {
+				done = flush()
+			}
 		}
 		words.append(word)
 		let groups = SentenceBuilder.split(words)
@@ -762,6 +787,18 @@ struct SentenceBuilder {
 			words = groups.last!
 		}
 		return done
+	}
+
+	// The models stretch the first word after a silence back over it, so the audio's
+	// pause shows as no gap at all. A word timed far longer than its letters take to say
+	// starts later than it claims: it ends where it says, and takes a little longer than
+	// usual, the rest being silence. Used only to find pauses and to start the cue where
+	// the speech does.
+	static func tightened(_ word: Word) -> Word {
+		let letters = word.text.filter(\.isLetter).count
+		guard letters > 0 else { return word }
+		let start = word.end - (secondsPerWord + secondsPerLetter * Double(letters))
+		return start > word.start ? Word(text: word.text, start: start, end: word.end, confidence: word.confidence) : word
 	}
 
 	mutating func flush() -> [Sentence] {
@@ -1017,6 +1054,94 @@ let misses = Misses()
 
 // Translates several texts in one batch, which the Translation framework handles more
 // efficiently than one at a time. When a batch fails, its texts are tried one by one.
+// Slurs the translation model gets wrong inside a sentence, though it renders most of
+// them right on their own: "he called me <slur>" comes out as "pedophile", "freak" or
+// "Canadian", the model reading the frame and guessing a likelier word. Each is swapped
+// for an invented placeholder before translating, which the model passes through
+// untouched, and swapped for its English word afterwards. A sentence whose placeholder
+// goes missing is translated as written. The stems are matched case-insensitively and
+// take any ending, so inflected forms (Russian cases, plurals) are caught.
+struct Slur {
+	let stem: String
+	let english: String
+	// What may follow the stem: any ending by default, or only these for stems that
+	// begin other words (Finnish "homo" in "homoseksuaali", French "pédé" in "pédéraste").
+	var ending = "\\p{L}*"
+	// Words after which it isn't the slur (Dutch "flikker op", "throw it away").
+	var except: String?
+}
+
+let slurGlossary: [String: [Slur]] = [
+	"fr": [Slur(stem: "pédé", english: "faggot", ending: "s?"), Slur(stem: "bougnoule", english: "raghead")],
+	"ru": [Slur(stem: "пидор", english: "faggot"), Slur(stem: "пидр", english: "faggot"), Slur(stem: "хохол", english: "khokhol"), Slur(stem: "хохл", english: "khokhol")],
+	"de": [Slur(stem: "schwuchtel", english: "faggot"), Slur(stem: "kanak", english: "Kanake")],
+	"nl": [Slur(stem: "flikker", english: "faggot", ending: "s?", except: "\\s+(?:op|weg|het|hem|'m|die|dat)\\b")],
+	"pt": [Slur(stem: "paneleiro", english: "faggot"), Slur(stem: "panoleiro", english: "faggot")],
+	"da": [Slur(stem: "bøsse", english: "faggot")],
+	"fi": [Slur(stem: "homo", english: "homo", ending: "(?:ksi|t|n|a|lle|sta|ille)?")],
+	"nb": [Slur(stem: "homse", english: "fag")],
+	"ms": [Slur(stem: "pondan", english: "sissy")],
+	"id": [Slur(stem: "banci", english: "sissy")],
+	"vi": [Slur(stem: "đồ bóng", english: "faggot")],
+	"th": [Slur(stem: "ตุ๊ด", english: "faggot")],
+]
+let placeholders = ["Zorbax", "Quimbly", "Vornak", "Brindle"]
+
+struct Hidden {
+	let text: String
+	let restore: [(token: String, english: String)]
+}
+
+func hidingSlurs(_ text: String, in language: String) -> Hidden? {
+	guard let entries = slurGlossary[language] else { return nil }
+	var text = text
+	var restore: [(token: String, english: String)] = []
+	for entry in entries {
+		let before = language == "th" ? "" : "(?<!\\p{L})"
+		let after = "(?!\\p{L})" + (entry.except.map { "(?!" + $0 + ")" } ?? "")
+		let source = before + NSRegularExpression.escapedPattern(for: entry.stem) + entry.ending + (language == "th" ? "" : after)
+		guard let pattern = try? NSRegularExpression(pattern: source, options: .caseInsensitive) else { continue }
+		let whole = NSRange(text.startIndex..., in: text)
+		guard pattern.firstMatch(in: text, range: whole) != nil, restore.count < placeholders.count else { continue }
+		let token = placeholders[restore.count]
+		text = pattern.stringByReplacingMatches(in: text, range: whole, withTemplate: token)
+		restore.append((token, entry.english))
+	}
+	if restore.isEmpty { return nil }
+	return Hidden(text: text, restore: restore)
+}
+
+func restoringSlurs(_ text: String, _ restore: [(token: String, english: String)]) -> String? {
+	var text = text
+	for (token, english) in restore {
+		guard let range = text.range(of: token, options: .caseInsensitive) else { return nil }
+		let atStart = range.lowerBound == text.startIndex
+		text.replaceSubrange(range, with: atStart ? english.prefix(1).uppercased() + english.dropFirst() : english)
+		while let again = text.range(of: token, options: .caseInsensitive) { text.replaceSubrange(again, with: english) }
+	}
+	return text
+}
+
+func translated(_ texts: [String], with session: TranslationSession?, from language: String) async throws -> [String] {
+	guard let session, !texts.isEmpty else { return texts }
+	let hidden = texts.map { hidingSlurs($0, in: language) }
+	if hidden.contains(where: { $0 != nil }) {
+		let first = try await translated(zip(texts, hidden).map { $1?.text ?? $0 }, with: session)
+		var results = first
+		var redo: [Int] = []
+		for index in texts.indices {
+			guard let hidden = hidden[index] else { continue }
+			if let fixed = restoringSlurs(first[index], hidden.restore) { results[index] = fixed } else { redo.append(index) }
+		}
+		if !redo.isEmpty {
+			let plain = try await translated(redo.map { texts[$0] }, with: session)
+			for (index, text) in zip(redo, plain) { results[index] = text }
+		}
+		return results
+	}
+	return try await translated(texts, with: session)
+}
+
 func translated(_ texts: [String], with session: TranslationSession?) async throws -> [String] {
 	guard let session, !texts.isEmpty else { return texts }
 	let requests = texts.indices.map { TranslationSession.Request(sourceText: texts[$0], clientIdentifier: String($0)) }
@@ -1196,7 +1321,7 @@ func writeSubtitles(
 			let elsewhere = timeline.language(at: sentence).map { languageKey($0.locale) != languageKey(locale) } ?? false
 			if sentence.confidence < retryScore || elsewhere { held.append(sentence) } else { ready.append(sentence) }
 		}
-		let texts = try await translated(ready.map(\.text), with: session)
+		let texts = try await translated(ready.map(\.text), with: session, from: locale.language.languageCode?.identifier ?? "")
 		for (sentence, text) in zip(ready, texts) {
 			for entry in layout(sentence, as: text) { try output.append(entry) }
 		}
@@ -1280,7 +1405,7 @@ func recover(
 	var entries: [Entry] = []
 	func add(_ sentences: [Sentence], in code: String, note: String = "") async throws {
 		sentences.forEach { debug($0.describe(note)) }
-		let texts = try await translated(sentences.map(\.text), with: session(for: code))
+		let texts = try await translated(sentences.map(\.text), with: session(for: code), from: Locale(identifier: code).language.languageCode?.identifier ?? "")
 		for (sentence, text) in zip(sentences, texts) { entries += layout(sentence, as: text) }
 	}
 
@@ -1494,6 +1619,8 @@ func run(video: URL, target: URL, source: String, targetLanguage: Locale.Languag
 @main
 struct Translate {
 	static func main() async {
+		// The subtitles are the only thing written, and only their owner can read them.
+		umask(0o077)
 		let args = CommandLine.arguments
 		guard (4...5).contains(args.count) else {
 			FileHandle.standardError.write(Data("usage: translate <video> <output.srt> <source|auto> [target]\n".utf8))
