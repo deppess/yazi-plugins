@@ -19,6 +19,7 @@ Source: [Codeberg](https://codeberg.org/deppes/yazi-plugins) (primary) · [GitHu
 | [fs-usage-macos.yazi](fs-usage-macos.yazi) | Linux, macOS | Shows the current filesystem's used space; includes BSD-compatible macOS handling. |
 | [media-search.yazi](media-search.yazi) | Linux, macOS | Searches folders under a configured media-library root. |
 | [metaclean.yazi](metaclean.yazi) | macOS | Removes identity metadata from photos, video and audio without re-encoding. |
+| [preview-git.yazi](preview-git.yazi) | Linux, macOS | Previews a repository's remotes, status and recent history when its `.git` folder is hovered. |
 | [sfync.yazi](sfync.yazi) | Linux, macOS | Syncs, compares, transfers, and mounts sfync profiles. |
 | [sudo.yazi](sudo.yazi) | Linux | Runs supported file operations through `sudo`. |
 | [system-clipboard.yazi](system-clipboard.yazi) | macOS | Copies files as native macOS clipboard file references. |
@@ -58,6 +59,6 @@ translate-macos.yazi/build.sh /tmp/translate
 
 PolyForm Strict License 1.0.0 (`SPDX-License-Identifier: PolyForm-Strict-1.0.0`), except for the directories below. See [LICENSE](LICENSE).
 
-Forks and adaptations keep their upstream licenses, shown in each directory's LICENSE file: fs-usage-macos.yazi, system-clipboard.yazi and zoom.yazi.
+Forks and adaptations keep their upstream licenses, shown in each directory's LICENSE file: fs-usage-macos.yazi, preview-git.yazi (GPL-3.0), system-clipboard.yazi and zoom.yazi.
 
 I ask that this code not be used to train AI models. This is a request, not a license term.
