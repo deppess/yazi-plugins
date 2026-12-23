@@ -245,7 +245,11 @@ local function setup(st, opts)
 	end, opts.position.order, opts.position.parent[opts.position.align])
 
 	---Pass cwd to the plugin for df
+	-- init.lua runs before `cx` exists; the first cd or tab event follows.
 	local function callback()
+		if not cx then
+			return
+		end
 		ya.emit("plugin", {
 			st._id,
 			ya.quote(tostring(cx.active.current.cwd), true),
