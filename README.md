@@ -38,18 +38,20 @@ Releases are signed git tags, checked against the project's SSH keys (the second
 ```sh
 echo 'deppes.git@pm.me namespaces="git" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJX21Jb4b349/xfKlNPQAMQ/z+Dak4+17q0gDtOjjlmK' > allowed_signers
 echo 'deppes.git@pm.me namespaces="git" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGBmnkV3mJzMh3iEAOtorfKd7djleefAyyGk4BbanTIw' >> allowed_signers
-git -c gpg.ssh.allowedSignersFile=allowed_signers verify-tag v0.4.0
+git -c gpg.ssh.allowedSignersFile=allowed_signers verify-tag v0.8.3
 ```
 
 Codeberg and GitHub also show signed commits and tags as Verified.
 
 ## Build and test
 
-Requires [StyLua](https://github.com/JohnnyMorganz/StyLua) and Lua. `scripts/check` checks formatting, syntax and that every plugin is set up the same way. CI runs it on every push, along with the MetaClean tests (see [its README](metaclean.yazi/README.md)).
+Requires [StyLua](https://github.com/JohnnyMorganz/StyLua).
 
 ```sh
-scripts/check
+stylua --check .
 ```
+
+MetaClean has its own test suite; see [its README](metaclean.yazi/README.md#build-and-test).
 
 translate-macos.yazi also has a Swift helper, which needs the Xcode Command Line Tools:
 
