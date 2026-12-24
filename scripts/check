@@ -1,0 +1,45 @@
+#!/bin/sh
+# SPDX-License-Identifier: PolyForm-Strict-1.0.0
+#
+# Checks that every plugin is formatted, parses and is set up the same way.
+set -u
+cd "$(dirname "$0")/.." || exit 1
+
+status=0
+fail() {
+	echo "check: $*" >&2
+	status=1
+}
+
+stylua --check . || fail "stylua"
+
+for dir in *.yazi; do
+	name=${dir%.yazi}
+	for file in main.lua README.md LICENSE; do
+		[ -f "$dir/$file" ] || fail "$dir: missing $file"
+	done
+	luac -p "$dir/main.lua" || fail "$dir: main.lua does not parse"
+
+	since=$(sed -n '1s/^--- @since \([0-9.]*\)$/\1/p' "$dir/main.lua")
+	if [ -z "$since" ]; then
+		fail "$dir: main.lua must start with --- @since"
+	else
+		grep -qF "Yazi $since or newer" "$dir/README.md" || fail "$dir: README must say 'Yazi $since or newer'"
+	fi
+
+	[ "$(head -1 "$dir/README.md")" = "# $dir" ] || fail "$dir: README title must be '# $dir'"
+	for heading in Installation Usage License; do
+		grep -qx "## $heading" "$dir/README.md" || fail "$dir: README has no '## $heading'"
+	done
+	grep -qF "ya pkg add deppess/yazi-plugins:$name" "$dir/README.md" || fail "$dir: README has no install command"
+	grep -qF "[$dir]($dir)" README.md || fail "$dir: not listed in the root README"
+done
+
+# Relative links must point at something in the repository.
+for readme in README.md *.yazi/README.md; do
+	for link in $(grep -oE '\]\([^)#: ]+\)' "$readme" | sed 's/^](//; s/)$//'); do
+		[ -e "$(dirname "$readme")/$link" ] || fail "$readme: broken link $link"
+	done
+done
+
+exit $status
