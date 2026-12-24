@@ -10,18 +10,16 @@ permissions:
 
 jobs:
   check:
-    runs-on: macos-26
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install tools
         run: brew install lua stylua
       - name: Check plugins
         run: scripts/check
-      - name: Build the translate-macos helper
-        run: translate-macos.yazi/build.sh "$RUNNER_TEMP/translate"
 
   metaclean:
-    runs-on: macos-26
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install tools
@@ -29,3 +27,11 @@ jobs:
           brew install lua exiftool ffmpeg coreutils imagemagick jpeg-xl libheif libavif webp flac mkvtoolnix
       - name: MetaClean tests
         run: lua metaclean.yazi/tests/run.lua
+
+  # The helper needs the macOS 26 SDK; the other jobs don't.
+  translate-helper:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build the translate-macos helper
+        run: translate-macos.yazi/build.sh "$RUNNER_TEMP/translate"
