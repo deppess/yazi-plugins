@@ -1057,21 +1057,18 @@ end
 
 -- Decoded frames are compared only with this run's own decode, so a fast
 -- 128-bit hash is enough; SHA-256 cost more than decoding large photos.
-local function deterministic_framehash(path, map)
-	local output, err = command("ffmpeg", {
-		"-hide_banner",
-		"-loglevel",
-		"error",
-		"-i",
-		path,
-		"-map",
-		map or "0:v:0",
-		"-f",
-		"framehash",
-		"-hash",
-		"murmur3",
-		"-",
-	}, media_timeout(path))
+-- jpeg: FFmpeg 9 opens a JPEG with an MPF segment through its MPF demuxer,
+-- which rejects the whole file when the index is incomplete. Only the primary
+-- image is compared, so a JPEG is read by the plain image reader.
+local function deterministic_framehash(path, map, jpeg)
+	local args = { "-hide_banner", "-loglevel", "error" }
+	for _, arg in ipairs(jpeg and { "-f", "image2", "-pattern_type", "none" } or {}) do
+		args[#args + 1] = arg
+	end
+	for _, arg in ipairs({ "-i", path, "-map", map or "0:v:0", "-f", "framehash", "-hash", "murmur3", "-" }) do
+		args[#args + 1] = arg
+	end
+	local output, err = command("ffmpeg", args, media_timeout(path))
 	if not output or not output.status.success then
 		local detail = clean_error(output, err):match("[^\r\n]*[^%s][^\r\n]*") or ""
 		return nil,
@@ -1113,13 +1110,14 @@ end
 
 -- The decoder's view of the first video stream. The frames themselves are
 -- counted and hashed by deterministic_framehash, which every caller runs.
-local function still_stream_manifest(path)
+local function still_stream_manifest(path, jpeg)
 	local fields =
 		"codec_name,profile,width,height,coded_width,coded_height,pix_fmt,color_range,color_space,color_transfer,color_primaries,extradata_size,extradata_hash,avg_frame_rate,time_base"
-	local output, err = bounded_output("ffprobe", {
-		"-v",
-		"error",
-		"-bitexact",
+	local args = { "-v", "error", "-bitexact" }
+	for _, arg in ipairs(jpeg and { "-f", "image2", "-pattern_type", "none" } or {}) do
+		args[#args + 1] = arg
+	end
+	for _, arg in ipairs({
 		"-select_streams",
 		"v:0",
 		"-noprivate",
@@ -1131,7 +1129,10 @@ local function still_stream_manifest(path)
 		"json=compact=1:string_validation=fail",
 		"--",
 		path,
-	}, media_timeout(path))
+	}) do
+		args[#args + 1] = arg
+	end
+	local output, err = bounded_output("ffprobe", args, media_timeout(path))
 	if not output then
 		return nil, err
 	end
@@ -1142,13 +1143,13 @@ local function still_stream_manifest(path)
 end
 
 -- The decoded frames and the decoder's view of a still image.
-local function still_capture(path)
-	local decoded, err = deterministic_framehash(path)
+local function still_capture(path, jpeg)
+	local decoded, err = deterministic_framehash(path, nil, jpeg)
 	if not decoded then
 		return nil, nil, err
 	end
 	local stream
-	stream, err = still_stream_manifest(path)
+	stream, err = still_stream_manifest(path, jpeg)
 	if not stream then
 		return nil, nil, err
 	end
@@ -2277,7 +2278,7 @@ local JPEG_POLICY = {
 	end,
 	structure_clean = jpeg_structure_clean,
 	capture = function(path, _, parsed)
-		local decoded, stream, err = still_capture(path)
+		local decoded, stream, err = still_capture(path, true)
 		if not decoded then
 			return nil, err
 		end
@@ -6732,7 +6733,9 @@ local function heif_plan(state)
 		if makernote and not apple then
 			-- Only the Apple HDR values stay, in a rebuilt Exif payload.
 			apple = true
-			if not replace(item, u32_be_bytes(6) .. "Exif\0\0" .. makernote_exif(makernote)) then
+			if replace(item, u32_be_bytes(6) .. "Exif\0\0" .. makernote_exif(makernote)) then
+				state.apple_hdr = true
+			else
 				removed[id] = true
 			end
 		elseif item.type == "Exif" then
@@ -7002,7 +7005,10 @@ local function heif_parse(path)
 	return state
 end
 
-local function heif_manifest(path)
+-- apple_hdr: the Apple maker note was rebuilt. FFmpeg reads its value offsets
+-- from the TIFF header instead of the note, so the headroom it derives comes from
+-- unrelated bytes and moves with the Exif layout; those two fields are left out.
+local function heif_manifest(path, apple_hdr)
 	local output, err = bounded_output("ffprobe", {
 		"-v",
 		"error",
@@ -7024,7 +7030,9 @@ local function heif_manifest(path)
 	-- their removal is the point. The default format has one value per line.
 	local lines, block = {}, nil
 	for line in output:gmatch("[^\n]+") do
-		if block then
+		if apple_hdr and (line:find("^alternate_hdr_headroom=") or line:find("^gain_map_max=")) then
+			-- Left out, see above.
+		elseif block then
 			block[#block + 1] = line
 			if line == "[/SIDE_DATA]" then
 				if block[2] ~= "side_data_type=EXIF metadata" then
@@ -7170,7 +7178,7 @@ local HEIF_POLICY = {
 	-- allowlist. FFprobe adds an independent check of the image items and
 	-- their bytes where it can read the source.
 	capture = function(path, _, state)
-		return { meta = state.clean_meta, probe = heif_manifest(path) or false }
+		return { meta = state.clean_meta, probe = heif_manifest(path, state.apple_hdr) or false }
 	end,
 	equivalent = function(before, after)
 		if before.meta ~= after.meta then
@@ -10148,6 +10156,10 @@ local JXL = {
 			"Jpeg2000:MajorBrand",
 			"Jpeg2000:MinorVersion",
 			"Jpeg2000:CompatibleBrands",
+			-- ExifTool 13.68 reads these from the codestream header.
+			"JXL:ImageWidth",
+			"JXL:ImageHeight",
+			"JXL:Orientation",
 		}),
 	}),
 }
