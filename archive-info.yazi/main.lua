@@ -382,6 +382,8 @@ local function prop(layer, key)
 			return kv[2]
 		end
 	end
+	-- Explicit, so tonumber(prop(...)) gets an argument.
+	return nil
 end
 
 -- Reduces 7-Zip's stderr to messages. Item errors ("ERROR: <msg> : <file>")
