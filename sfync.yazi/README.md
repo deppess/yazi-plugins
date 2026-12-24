@@ -4,7 +4,7 @@ Sync directories, push/pull individual files, diff remote state, and live-mount 
 
 The plugin reads sfync profiles from `~/.config/sfync/config.json` automatically.
 
-Requires Yazi 26.8.15 or newer, [sfync](https://github.com/deppess/sfync), and at least one profile with a `context` field. Push and pull use [fish](https://fishshell.com) shell syntax, so fish must be configured as Yazi's shell for those actions.
+Requires Yazi 26.8.15 or newer, [sfync](https://github.com/deppess/sfync), and at least one profile with a `context` field.
 
 ## Installation
 
@@ -73,9 +73,9 @@ Adjust keys to avoid conflicts with your other plugins.
 | `vm` | Mount remote via FUSE, navigate there | Hovered on a profile's context directory |
 | `vM` | Unmount | Anywhere |
 
-Sync and diff show output in a native Yazi modal. Push, pull, and mount run in the background; desktop notifications report success or failure (including per-file errors).
+Sync and diff show output in a native Yazi modal. Push, pull, and mount run in the background; Yazi notifications report success or failure (including per-file errors).
 
-`vp` and `vl` operate on the hovered item when nothing is selected, or on all selected items. Selections spanning multiple profile context directories are grouped per profile and transferred concurrently.
+`vp` and `vl` operate on the hovered item when nothing is selected, or on all selected items. Selections spanning multiple profile context directories are grouped per profile and transferred one group at a time.
 
 `vM` works from anywhere in Yazi. If Yazi was restarted since mounting, the plugin scans all profile contexts to recover the active mount. It finds mounts in the system's `mount` listing, or with `mountpoint` where that exists.
 
@@ -85,7 +85,7 @@ The plugin parses `~/.config/sfync/config.json` in Lua using balanced-brace patt
 
 - **`vu` / `vd`** call `sfync up <profile>` / `sfync down <profile>` — a full bidirectional mirror sync.
 - **`vDu` / `vDd`** call `sfync diff up <profile>` / `sfync diff down <profile>` — dry-run preview with no changes made.
-- **`vp` / `vl`** call `sfync push <profile> <file>` / `sfync pull <profile> <file>` for each target. Directories are expanded with `find -type f` so every contained file is transferred individually, with failures reported by name.
+- **`vp` / `vl`** call `sfync push <profile> <file>` / `sfync pull <profile> <file>` for each target. Directories are expanded with `find -type f` so every contained file is transferred individually, with failures reported by name. No shell is involved.
 - **`vm`** calls `sfync mount <profile>` to FUSE-mount the remote at the profile's context path, then navigates your current Yazi pane there. Only one profile can be mounted at a time.
 - **`vM`** calls `sfync unmount <profile>` and navigates back to the local context directory.
 

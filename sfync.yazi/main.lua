@@ -309,50 +309,47 @@ function M:touch() end
 
 -- ── File actions: push / pull ─────────────────────────────────────────────────
 
--- Builds and fires one background fish script for a single profile group.
+-- Transfers one profile's targets, one sfync call per file. No shell is
+-- involved, so a file name is only ever an argument.
 local function run_transfer(op, profile_name, host, context, items)
-	local lines = { "set -l _errs" }
+	local files, failed = {}, {}
+	local function relative(path)
+		return path:sub(1, #context + 1) == context .. "/" and path:sub(#context + 2) or path
+	end
+	local function run(command, args)
+		return Command(command):arg(args):stdout(Command.PIPED):stderr(Command.PIPED):output()
+	end
 
+	-- sfync pushes and pulls files, so directories are expanded first.
 	for _, item in ipairs(items) do
 		if path_is_dir(item) then
-			-- Expand directory: sfync push/pull each contained file individually.
-			lines[#lines + 1] = "for _f in (find " .. ya.quote(item) .. " -type f)"
-			lines[#lines + 1] = "    sfync "
-				.. op
-				.. " "
-				.. ya.quote(profile_name)
-				.. " $_f || set _errs $_errs (string replace "
-				.. ya.quote(context .. "/")
-				.. " '' $_f)"
-			lines[#lines + 1] = "end"
+			local out = run("find", { item, "-type", "f", "-print0" })
+			for file in (out and out.stdout or ""):gmatch("[^%z]+") do
+				files[#files + 1] = file
+			end
+			if not (out and out.status.success) then
+				failed[#failed + 1] = relative(item)
+			end
 		else
-			local base = item:match("([^/]+)$") or item
-			lines[#lines + 1] = "sfync "
-				.. op
-				.. " "
-				.. ya.quote(profile_name)
-				.. " "
-				.. ya.quote(item)
-				.. " || set _errs $_errs "
-				.. ya.quote(base)
+			files[#files + 1] = item
 		end
 	end
 
-	local ok_title = op == "push" and "File Uploaded" or "File Downloaded"
-	local err_title = op == "push" and "SFTP Push Error" or "SFTP Pull Error"
-	local ok_msg = op == "push" and ("Uploaded to " .. host) or ("Downloaded from " .. host)
+	for _, file in ipairs(files) do
+		local out = run("sfync", { op, profile_name, file })
+		if not (out and out.status.success) then
+			failed[#failed + 1] = relative(file)
+		end
+	end
 
-	lines[#lines + 1] = "if test (count $_errs) -gt 0"
-	lines[#lines + 1] = "    notify-send " .. ya.quote(err_title) .. " (string join '\\n' 'Failed:' $_errs)"
-	lines[#lines + 1] = "else"
-	lines[#lines + 1] = "    notify-send " .. ya.quote(ok_title) .. " " .. ya.quote(ok_msg)
-	lines[#lines + 1] = "end"
-
-	ya.emit("shell", {
-		table.concat(lines, "\n"),
-		block = false,
-		confirm = false,
-	})
+	if #failed > 0 then
+		local title = op == "push" and "SFTP Push Error" or "SFTP Pull Error"
+		notify(title, "Failed:\n" .. table.concat(failed, "\n"), "error")
+	elseif op == "push" then
+		notify("File Uploaded", "Uploaded to " .. host, "info")
+	else
+		notify("File Downloaded", "Downloaded from " .. host, "info")
+	end
 end
 
 local function file_action(op)
@@ -396,7 +393,7 @@ local function file_action(op)
 		notify(err_title, "Not in any profile:\n" .. table.concat(unmatched, "\n"), "error")
 	end
 
-	-- Launch one background script per profile group.
+	-- One profile group after another.
 	for name, group in pairs(groups) do
 		run_transfer(op, name, group.host, group.context, group.items)
 	end
