@@ -182,8 +182,11 @@ local function push_env(list, key, value)
 end
 
 local function execute(command)
+	-- Yazi expands %h, %s and the like anywhere in a shell command, even inside
+	-- quotes, so a file name could break out of them. %% is a literal %.
+	local line = table.concat(command, " "):gsub("%%", "%%%%")
 	ya.emit("shell", {
-		table.concat(command, " "),
+		line,
 		block = true,
 		confirm = true,
 	})
@@ -453,11 +456,6 @@ local function sudo_chmod(value)
 end
 
 local function sudo_hx(value)
-	if not value.cwd or value.cwd == "" then
-		notify("Could not determine current directory", "error")
-		return
-	end
-
 	if not value.targets or #value.targets == 0 then
 		notify("Nothing selected or hovered", "warn")
 		return
@@ -503,8 +501,10 @@ local function sudo_hx(value)
 	push(args, "--config")
 	pushq(args, config)
 
+	-- Helix loads .helix/ settings from its working directory without asking, and
+	-- those can name programs to run. / has none; the targets are absolute.
 	push(args, "--working-dir")
-	pushq(args, value.cwd)
+	push(args, "/")
 
 	push(args, "--")
 
