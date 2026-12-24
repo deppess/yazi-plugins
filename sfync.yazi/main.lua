@@ -4,7 +4,7 @@ local M = {}
 
 -- ── State ─────────────────────────────────────────────────────────────────────
 -- Tracks the one mounted profile for the session. Lost on yazi restart;
--- unmount recovers by scanning profile contexts with mountpoint(1).
+-- unmount recovers by scanning profile contexts for a mount.
 
 local K_PROFILE = "p"
 local K_CONTEXT = "c"
@@ -53,6 +53,12 @@ local function path_is_dir(path)
 end
 
 local function is_mounted(path)
+	-- macOS has no mountpoint(1); look the folder up in the mount listing.
+	if ya.target_os() == "macos" then
+		local out = Command("/sbin/mount"):stdout(Command.PIPED):stderr(Command.PIPED):output()
+		local target = " on " .. path:gsub("(.)/+$", "%1") .. " ("
+		return out ~= nil and out.status.success and out.stdout:find(target, 1, true) ~= nil
+	end
 	local res = Command("mountpoint"):arg({ "-q", path }):stdout(Command.PIPED):stderr(Command.PIPED):spawn():wait()
 	return res and res.success
 end
