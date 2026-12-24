@@ -45,7 +45,7 @@ Codeberg and GitHub also show signed commits and tags as Verified.
 
 ## Build and test
 
-Requires [StyLua](https://github.com/JohnnyMorganz/StyLua) and Lua. `scripts/check` checks formatting, syntax and that every plugin is set up the same way. CI runs it on every push.
+Requires [StyLua](https://github.com/JohnnyMorganz/StyLua) and Lua. `scripts/check` checks formatting, syntax and that every plugin is set up the same way. CI runs it on every push, along with the MetaClean tests (see [its README](metaclean.yazi/README.md)).
 
 ```sh
 scripts/check
