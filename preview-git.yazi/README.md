@@ -14,6 +14,8 @@ Scroll the preview with `J` and `K`. Remote names, URLs and commit subjects come
 
 Derived from [AminurAlam/yazi-plugins](https://github.com/AminurAlam/yazi-plugins/tree/main/preview-git.yazi). The local changes run git in the previewed repository, not in the folder Yazi was started from, merge duplicate remote lines, make the preview scrollable, handle folders that aren't repositories, show the log length as an option and sanitize repository text. See [LICENSE](LICENSE) for the license.
 
+A repository whose own config sets `filter` commands shows no status, because `git status` would run them. Changes inside submodules aren't listed.
+
 ## Installation
 
 ```sh

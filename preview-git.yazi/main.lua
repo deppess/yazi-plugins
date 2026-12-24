@@ -31,20 +31,52 @@ local function clean(s)
 	)
 end
 
--- The repository is trusted no further than its contents: a repo's own config
--- can name a program for `core.fsmonitor` that `git status` would then run.
-local function git(dir, args)
-	local cmd = Command("git")
+-- The repository is trusted no further than its contents: its own config can
+-- name programs that git would then run. Fetching is off, so a partial clone
+-- can't reach one through a lazy fetch.
+local function run_git(dir, args)
+	return Command("git")
 		:cwd(tostring(dir))
+		:env("GIT_NO_LAZY_FETCH", "1")
 		:arg({ "-c", "core.fsmonitor=false", "-c", "log.showSignature=false", "-c", "color.ui=always" })
-		:arg({ "--no-optional-locks" })
+		:arg({ "-c", "protocol.allow=never", "--no-optional-locks" })
 		:arg(args)
 		:stdout(Command.PIPED)
 		:stderr(Command.NULL)
-	local out = cmd:output()
+		:output()
+end
+
+local function git(dir, args)
+	local out = run_git(dir, args)
 	if out and out.status.success then
 		return out.stdout
 	end
+end
+
+-- `git status` runs the repository's filter commands. Their names are the
+-- repository's choice, so no -c override can cover them. Filters from the
+-- user's own config, such as Git LFS, are fine. Anything unexpected counts as
+-- having filters.
+local function has_own_filters(dir)
+	local out = run_git(dir, {
+		"config",
+		"--includes",
+		"--show-scope",
+		"--name-only",
+		"--get-regexp",
+		[[^filter\..*\.(clean|smudge|process)$]],
+	})
+	if out and out.status.code == 1 then
+		return false -- no filters anywhere
+	elseif not (out and out.status.success) then
+		return true
+	end
+	for scope in out.stdout:gmatch("([^\t\n]+)\t") do
+		if scope == "local" or scope == "worktree" then
+			return true
+		end
+	end
+	return false
 end
 
 -- `git remote -v` lists each remote twice. Show one line per remote, and name
@@ -88,8 +120,7 @@ local function body(job, limit)
 	-- Hovering `.git` previews its repository, anything else previews itself.
 	local url = job.file.url
 	local dir = url.name == ".git" and url.parent or url
-	local out = git(dir, { "status", "-bs" })
-	if not out then
+	if not git(dir, { "rev-parse", "--git-dir" }) then
 		return { "Not a git repository." }
 	end
 
@@ -103,8 +134,15 @@ local function body(job, limit)
 
 	lines[#lines + 1] = ""
 	lines[#lines + 1] = heading("Status:")
-	for line in out:gmatch("[^\n]+") do
-		lines[#lines + 1] = line
+	if has_own_filters(dir) then
+		lines[#lines + 1] = "Not shown: this repository sets its own filter commands,"
+		lines[#lines + 1] = "which `git status` would run."
+	else
+		-- A submodule's config can set filters of its own.
+		local out = git(dir, { "status", "-bs", "--ignore-submodules=all" })
+		for line in (out or "Could not read the status."):gmatch("[^\n]+") do
+			lines[#lines + 1] = line
+		end
 	end
 
 	lines[#lines + 1] = ""
