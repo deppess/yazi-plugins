@@ -20,8 +20,6 @@ run = "plugin wallpaper-macos"
 desc = "Set wallpaper"
 ```
 
-This is the macOS counterpart to [wallpaper.yazi](../wallpaper.yazi), which uses `awww` on Linux/Wayland.
-
 ## License
 
-This plugin is licensed under PolyForm Strict License 1.0.0 (`SPDX-License-Identifier: PolyForm-Strict-1.0.0`). See [LICENSE](LICENSE).
+PolyForm Strict License 1.0.0 (`SPDX-License-Identifier: PolyForm-Strict-1.0.0`). See [LICENSE](LICENSE).

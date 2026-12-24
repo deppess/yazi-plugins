@@ -6,7 +6,7 @@ Trash locations are discovered from macOS mount data instead of only scanning `/
 
 Results are reported through a Yazi notification.
 
-macOS counterpart to [trash-empty.yazi](../trash-empty.yazi), which targets XDG trash + `.Trash-*` dirs via `trash-cli` on Linux.
+Requires Yazi 25.5.31 or newer.
 
 ## Installation
 
@@ -28,4 +28,4 @@ Note that the keybinding above is just an example, please tune it up as needed t
 
 ## License
 
-This plugin is licensed under PolyForm Strict License 1.0.0 (`SPDX-License-Identifier: PolyForm-Strict-1.0.0`). For more information check the [LICENSE](LICENSE) file.
+PolyForm Strict License 1.0.0 (`SPDX-License-Identifier: PolyForm-Strict-1.0.0`). See [LICENSE](LICENSE).

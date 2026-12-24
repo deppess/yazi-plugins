@@ -1,6 +1,10 @@
 # yazi-plugins
 
-A collection of Yazi plugins for macOS and Linux. Install an individual plugin with:
+A collection of Yazi plugins. They are developed on macOS; Windows and Linux support is planned.
+
+Source: [Codeberg](https://codeberg.org/deppes/yazi-plugins) (primary) · [GitHub](https://github.com/deppess/yazi-plugins) (mirror)
+
+Install an individual plugin with:
 
 ```sh
 ya pkg add deppess/yazi-plugins:<name>
@@ -8,26 +12,24 @@ ya pkg add deppess/yazi-plugins:<name>
 
 Each plugin README and its top-level `@since` annotation document the authoritative minimum Yazi version, platform, dependencies, configuration, and suggested keybindings. This collection is validated against Yazi 26.9.1.
 
-Source: [Codeberg](https://codeberg.org/deppes/yazi-plugins) (primary) · [GitHub](https://github.com/deppess/yazi-plugins) (mirror)
-
 ## Plugins
 
-| Plugin | Platform | Description |
-|---|---|---|
-| [archive-info.yazi](archive-info.yazi) | macOS | Previews an archive's stats and tests its integrity, including encrypted archives and multi-volume sets. |
-| [crypter-macos.yazi](crypter-macos.yazi) | macOS | Mounts and locks an encrypted APFS volume at a configured path. |
-| [fs-usage-macos.yazi](fs-usage-macos.yazi) | Linux, macOS | Shows the current filesystem's used space; includes BSD-compatible macOS handling. |
-| [media-search.yazi](media-search.yazi) | Linux, macOS | Searches folders under a configured media-library root. |
-| [metaclean.yazi](metaclean.yazi) | macOS | Removes identity metadata from photos, video and audio without re-encoding. |
-| [preview-git.yazi](preview-git.yazi) | Linux, macOS | Previews a repository's remotes, status and recent history when its `.git` folder is hovered. |
-| [sfync.yazi](sfync.yazi) | Linux, macOS | Syncs, compares, transfers, and mounts sfync profiles. |
-| [sudo.yazi](sudo.yazi) | Linux | Runs supported file operations through `sudo`. |
-| [system-clipboard.yazi](system-clipboard.yazi) | macOS | Copies files as native macOS clipboard file references. |
-| [trash-empty-macos.yazi](trash-empty-macos.yazi) | macOS | Clears native macOS trash locations. |
-| [timemachine-macos.yazi](timemachine-macos.yazi) | macOS | Browse and restore Time Machine backups, start a backup with status bar progress. |
-| [translate-macos.yazi](translate-macos.yazi) | macOS | Writes translated subtitles for videos with on-device Apple speech and translation models. |
-| [wallpaper-macos.yazi](wallpaper-macos.yazi) | macOS | Sets the hovered file through `desktoppr`. |
-| [zoom.yazi](zoom.yazi) | Linux, macOS | Enlarges or shrinks the hovered image preview. |
+| Plugin | Description |
+|---|---|
+| [archive-info.yazi](archive-info.yazi) | Previews an archive's stats and tests its integrity, including encrypted archives and multi-volume sets. |
+| [crypter-macos.yazi](crypter-macos.yazi) | Mounts and locks an encrypted APFS volume at a configured path. |
+| [fs-usage-macos.yazi](fs-usage-macos.yazi) | Shows the current filesystem's used space. |
+| [media-search.yazi](media-search.yazi) | Searches folders under a configured media-library root. |
+| [metaclean.yazi](metaclean.yazi) | Removes identity metadata from photos, video and audio without re-encoding. |
+| [preview-git.yazi](preview-git.yazi) | Previews a repository's remotes, status and recent history when its `.git` folder is hovered. |
+| [sfync.yazi](sfync.yazi) | Syncs, compares, transfers, and mounts sfync profiles. |
+| [sudo.yazi](sudo.yazi) | Runs supported file operations through `sudo`. |
+| [system-clipboard.yazi](system-clipboard.yazi) | Copies files as native macOS clipboard file references. |
+| [timemachine-macos.yazi](timemachine-macos.yazi) | Browse and restore Time Machine backups, start a backup with status bar progress. |
+| [translate-macos.yazi](translate-macos.yazi) | Writes translated subtitles for videos with on-device Apple speech and translation models. |
+| [trash-empty-macos.yazi](trash-empty-macos.yazi) | Clears every macOS trash location. |
+| [wallpaper-macos.yazi](wallpaper-macos.yazi) | Sets the hovered file through `desktoppr`. |
+| [zoom.yazi](zoom.yazi) | Enlarges or shrinks the hovered image preview. |
 
 ## Verify
 
@@ -43,10 +45,10 @@ Codeberg and GitHub also show signed commits and tags as Verified.
 
 ## Build and test
 
-Requires [StyLua](https://github.com/JohnnyMorganz/StyLua).
+Requires [StyLua](https://github.com/JohnnyMorganz/StyLua) and Lua. `scripts/check` checks formatting, syntax and that every plugin is set up the same way. CI runs it on every push.
 
 ```sh
-stylua --check .
+scripts/check
 ```
 
 translate-macos.yazi also has a Swift helper, which needs the Xcode Command Line Tools:

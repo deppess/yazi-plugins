@@ -6,7 +6,7 @@ The overlay has three columns like Yazi: the parent folder, the current folder a
 
 Each backup is mounted read-only from its APFS snapshot while the overlay is open and unmounted when it closes. Restores go beside the original as `name (restored YYYY-MM-DD)` and never overwrite anything.
 
-Requires macOS with Time Machine, and a Time Machine destination such as a NAS share or disk.
+Requires Yazi 25.5.31 or newer, macOS with Time Machine, and a Time Machine destination such as a NAS share or disk.
 
 ## Installation
 
@@ -58,4 +58,4 @@ Note that the keybindings above are just examples, please tune them up as needed
 
 ## License
 
-This plugin is licensed under PolyForm Strict License 1.0.0 (`SPDX-License-Identifier: PolyForm-Strict-1.0.0`). For more information check the [LICENSE](LICENSE) file.
+PolyForm Strict License 1.0.0 (`SPDX-License-Identifier: PolyForm-Strict-1.0.0`). See [LICENSE](LICENSE).

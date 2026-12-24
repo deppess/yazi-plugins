@@ -2,7 +2,9 @@
 
 Mount and lock an encrypted macOS APFS volume directly from Yazi. A single keybind opens an unmounted volume at a configured mount point, or unmounts and locks it when already mounted there.
 
-This is the macOS counterpart to [crypter.yazi](../crypter.yazi), which targets gocryptfs on Linux. It uses `diskutil`; no additional dependency is required.
+It uses `diskutil`; no additional dependency is required.
+
+Requires Yazi 26.5.6 or newer.
 
 ## Installation
 
@@ -44,4 +46,4 @@ Pressing the bound key resolves the volume's APFS device and checks the live mou
 
 ## License
 
-This plugin is licensed under PolyForm Strict License 1.0.0 (`SPDX-License-Identifier: PolyForm-Strict-1.0.0`). For more information check the [LICENSE](LICENSE) file.
+PolyForm Strict License 1.0.0 (`SPDX-License-Identifier: PolyForm-Strict-1.0.0`). See [LICENSE](LICENSE).

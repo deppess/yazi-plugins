@@ -77,7 +77,7 @@ Sync and diff show output in a native Yazi modal. Push, pull, and mount run in t
 
 `vp` and `vl` operate on the hovered item when nothing is selected, or on all selected items. Selections spanning multiple profile context directories are grouped per profile and transferred concurrently.
 
-`vM` works from anywhere in Yazi. If Yazi was restarted since mounting, the plugin scans all profile contexts to recover the active mount. It uses `mountpoint` on Linux and the native `mount` listing on macOS.
+`vM` works from anywhere in Yazi. If Yazi was restarted since mounting, the plugin scans all profile contexts to recover the active mount. It finds mounts in the system's `mount` listing, or with `mountpoint` where that exists.
 
 ## How it works
 
@@ -91,4 +91,4 @@ The plugin parses `~/.config/sfync/config.json` in Lua using balanced-brace patt
 
 ## License
 
-PolyForm Strict License 1.0.0 (`SPDX-License-Identifier: PolyForm-Strict-1.0.0`) — see [LICENSE](LICENSE).
+PolyForm Strict License 1.0.0 (`SPDX-License-Identifier: PolyForm-Strict-1.0.0`). See [LICENSE](LICENSE).

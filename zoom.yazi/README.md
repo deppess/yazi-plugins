@@ -13,6 +13,8 @@ Note that, the maximum size of enlarged images is limited by the [`max_width`][m
 
 Derived from [yazi-rs/plugins/zoom.yazi](https://github.com/yazi-rs/plugins/tree/main/zoom.yazi). The local changes keep the most recent temporary preview available until a replacement has been shown. See [LICENSE](LICENSE) for attribution.
 
+Requires Yazi 26.1.22 or newer.
+
 ## Installation
 
 ```sh

@@ -160,7 +160,7 @@ cards that are passed on.
 ya pkg add deppess/yazi-plugins:metaclean
 ```
 
-Requires macOS, Yazi 26.9.1 or later, ExifTool, FFmpeg (`ffmpeg` and
+Requires macOS, Yazi 26.9.1 or newer, ExifTool, FFmpeg (`ffmpeg` and
 `ffprobe`) and `timeout`, which current macOS includes (GNU coreutils
 provides it on older versions). MetaClean stops with a message naming any
 tool it cannot find.

@@ -4,7 +4,7 @@ Run common root file operations directly from Yazi using `sudo`. The implementat
 
 It supports sudo paste, rename, create, permanent delete, chmod, and opening the hovered or selected files in Helix with sudo.
 
-Requires `sudo` and standard GNU/coreutils commands. The Helix action requires `hx`.
+Requires `sudo` and the standard `cp`, `mv`, `rm`, `touch`, `mkdir` and `chmod` commands. The Helix action requires `hx`.
 
 ## Installation
 
@@ -118,8 +118,8 @@ For Helix, the plugin runs one `hx` process with all selected files passed as ar
 
 This plugin only supports permanent deletion. Trash support was intentionally removed.
 
-This plugin is designed for Linux systems with `sudo`, coreutils, and Yazi 26.8.15 or newer.
+Requires Yazi 26.8.15 or newer.
 
 ## License
 
-This plugin is licensed under PolyForm Strict License 1.0.0 (`SPDX-License-Identifier: PolyForm-Strict-1.0.0`). For more information check the [LICENSE](LICENSE) file.
+PolyForm Strict License 1.0.0 (`SPDX-License-Identifier: PolyForm-Strict-1.0.0`). See [LICENSE](LICENSE).

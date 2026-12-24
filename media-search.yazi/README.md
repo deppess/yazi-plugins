@@ -4,7 +4,7 @@ Recursive folder search scoped to a media library root. Type a query in a native
 
 Folders only (`fd -t d`) — this is built for navigating a deep, heavily-nested media library by name, not general-purpose file search.
 
-Requires [`fd`](https://github.com/sharkdp/fd).
+Requires Yazi 26.5.6 or newer and [`fd`](https://github.com/sharkdp/fd).
 
 ## Installation
 
@@ -72,4 +72,4 @@ require("media-search"):setup({
 
 ## License
 
-This plugin is licensed under PolyForm Strict License 1.0.0 (`SPDX-License-Identifier: PolyForm-Strict-1.0.0`). For more information check the [LICENSE](LICENSE) file.
+PolyForm Strict License 1.0.0 (`SPDX-License-Identifier: PolyForm-Strict-1.0.0`). See [LICENSE](LICENSE).
